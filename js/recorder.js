@@ -1,17 +1,17 @@
 // Video Recorder & Imported-Audio Video Exporter
-// Uses dedicated target-resolution offscreen canvas + MediaStreamAudioDestinationNode + MediaRecorder
+// Hardened: properly stops captureStream tracks on stop/error, broad mobile/desktop codec detection
 
 export class VideoRecorder {
   constructor() {
     this.mediaRecorder = null;
+    this.activeVideoStream = null;
     this.chunks = [];
     this.isRecording = false;
     this.recordingKind = null; // 'mic' | 'file-export'
     this.startTime = 0;
 
-    // Dedicated export canvas so resolution is exact regardless of window size
     this.exportCanvas = document.createElement('canvas');
-    this.exportCtx = this.exportCanvas.getContext('2d');
+    this.exportCtx = this.exportCanvas.getContext('2d', { alpha: false });
     this.width = 1920;
     this.height = 1080;
     this.fps = 60;
@@ -26,13 +26,18 @@ export class VideoRecorder {
     }
     const candidates = [
       { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4', label: 'MP4 (H.264 + AAC)' },
+      { mimeType: 'video/mp4;codecs=avc1', ext: 'mp4', label: 'MP4 (H.264)' },
       { mimeType: 'video/mp4', ext: 'mp4', label: 'MP4 (原生編碼)' },
       { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm', label: 'WebM (VP9 + Opus)' },
       { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm', label: 'WebM (VP8 + Opus)' },
+      { mimeType: 'video/webm;codecs=vp9', ext: 'webm', label: 'WebM (VP9)' },
+      { mimeType: 'video/webm;codecs=vp8', ext: 'webm', label: 'WebM (VP8)' },
       { mimeType: 'video/webm', ext: 'webm', label: 'WebM (標準編碼)' }
     ];
     for (const c of candidates) {
-      if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
+      try {
+        if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
+      } catch {}
     }
     return { mimeType: '', ext: 'webm', label: '瀏覽器預設影片格式' };
   }
@@ -44,22 +49,39 @@ export class VideoRecorder {
     if (bitrateMbps) this.bitrateMbps = bitrateMbps;
   }
 
-  prepareCanvas() {
+  prepareCanvas(bgColor = '#050507') {
     this.exportCanvas.width = this.width;
     this.exportCanvas.height = this.height;
-    this.exportCtx.fillStyle = '#050507';
+    this.exportCtx.fillStyle = bgColor;
     this.exportCtx.fillRect(0, 0, this.width, this.height);
   }
 
-  start({ kind, audioStream, filenameBase, onFinish, onError }) {
+  cleanupVideoStream() {
+    if (this.activeVideoStream) {
+      this.activeVideoStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch {}
+      });
+      this.activeVideoStream = null;
+    }
+  }
+
+  start({ kind, audioStream, bgColor, filenameBase, onFinish, onError }) {
     if (this.isRecording) return false;
-    if (typeof MediaRecorder === 'undefined') {
-      onError?.(new Error('您的瀏覽器不支援影片錄製功能（MediaRecorder API）'));
+    if (typeof MediaRecorder === 'undefined' || typeof this.exportCanvas.captureStream !== 'function') {
+      onError?.(new Error('此瀏覽器不支援畫布影片錄製（MediaRecorder / captureStream）'));
       return false;
     }
 
-    this.prepareCanvas();
-    const videoStream = this.exportCanvas.captureStream(this.fps);
+    this.prepareCanvas(bgColor);
+    let videoStream;
+    try {
+      videoStream = this.exportCanvas.captureStream(this.fps);
+    } catch (err) {
+      onError?.(new Error(`無法啟動畫布串流：${err.message}`));
+      return false;
+    }
+
+    this.activeVideoStream = videoStream;
     const tracks = [...videoStream.getVideoTracks()];
     if (audioStream) {
       audioStream.getAudioTracks().forEach((t) => tracks.push(t));
@@ -77,7 +99,13 @@ export class VideoRecorder {
     try {
       this.mediaRecorder = new MediaRecorder(combinedStream, options);
     } catch {
-      this.mediaRecorder = new MediaRecorder(combinedStream);
+      try {
+        this.mediaRecorder = new MediaRecorder(combinedStream);
+      } catch (err) {
+        this.cleanupVideoStream();
+        onError?.(new Error(`無法初始化錄影器：${err.message}`));
+        return false;
+      }
     }
 
     this.chunks = [];
@@ -93,6 +121,8 @@ export class VideoRecorder {
     this.mediaRecorder.onerror = (e) => {
       this.isRecording = false;
       this.recordingKind = null;
+      this.cleanupVideoStream();
+      this.chunks = [];
       onError?.(e.error || new Error('錄製過程發生錯誤'));
     };
 
@@ -100,6 +130,7 @@ export class VideoRecorder {
       this.isRecording = false;
       const finishedKind = this.recordingKind;
       this.recordingKind = null;
+      this.cleanupVideoStream();
 
       if (this._canceled) {
         this.chunks = [];
@@ -122,20 +153,34 @@ export class VideoRecorder {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
 
       onFinish?.({ canceled: false, kind: finishedKind, filename, size: blob.size });
     };
 
-    this.mediaRecorder.start(250);
+    try {
+      this.mediaRecorder.start(500);
+    } catch (err) {
+      this.isRecording = false;
+      this.recordingKind = null;
+      this.cleanupVideoStream();
+      onError?.(new Error(`啟動錄製失敗：${err.message}`));
+      return false;
+    }
     return true;
   }
 
   stop(cancel = false) {
     if (!this.isRecording || !this.mediaRecorder) return;
     this._canceled = cancel;
-    if (this.mediaRecorder.state !== 'inactive') {
-      this.mediaRecorder.stop();
+    try {
+      if (this.mediaRecorder.state !== 'inactive') {
+        this.mediaRecorder.stop();
+      }
+    } catch {
+      this.isRecording = false;
+      this.recordingKind = null;
+      this.cleanupVideoStream();
     }
   }
 

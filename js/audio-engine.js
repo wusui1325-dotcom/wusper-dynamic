@@ -1,5 +1,5 @@
 // Web Audio API Engine: Live Microphone, Imported Audio File, Procedural Demo Synth
-// Includes FFT analysis, band weighting, beat detection, BPM estimation, and clean MediaStream routing.
+// Hardened against GC pauses, mobile autoplay quirks, background-tab node pileup, and hung file loads.
 
 export class AudioEngine {
   constructor() {
@@ -29,7 +29,7 @@ export class AudioEngine {
     this.muted = false;
     this.exportMuted = false;
 
-    // Demo synth state
+    // Demo synth state (reuses pre-baked noise buffer to avoid GC stalls)
     this.demoTimer = null;
     this.demoStep = 0;
     this.demoPattern = 'electronic';
@@ -37,6 +37,7 @@ export class AudioEngine {
     this.demoVolume = 0.6;
     this.demoMuted = false;
     this.demoMaster = null;
+    this.noiseBuffer = null;
 
     // Analysis buffers
     this.fftSize = 2048;
@@ -57,7 +58,7 @@ export class AudioEngine {
     this.onFileEnded = null;
   }
 
-  ensureContext() {
+  async ensureContext() {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AudioCtx();
@@ -72,13 +73,24 @@ export class AudioEngine {
 
       this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
       this.timeData = new Uint8Array(this.analyser.fftSize);
+
+      // Pre-bake 0.15s white noise buffer once for percussion synth
+      const len = Math.floor(this.ctx.sampleRate * 0.15);
+      this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.3));
+      }
     }
     if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      try {
+        await this.ctx.resume();
+      } catch {}
     }
   }
 
   setFFTSize(size) {
+    if (this.fftSize === size) return;
     this.fftSize = size;
     if (this.analyser) {
       this.analyser.fftSize = size;
@@ -95,8 +107,8 @@ export class AudioEngine {
   }
 
   getRecordAudioStream() {
-    this.ensureContext();
-    return this.recordDest.stream;
+    if (!this.ctx) this.ensureContext();
+    return this.recordDest ? this.recordDest.stream : null;
   }
 
   // ---- MICROPHONE ----
@@ -107,10 +119,14 @@ export class AudioEngine {
   }
 
   async startMic(options = {}) {
-    this.ensureContext();
+    await this.ensureContext();
     this.stopDemo();
     this.pauseFile();
     this.stopMic();
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('此瀏覽器或非 HTTPS 環境不支援麥克風存取');
+    }
 
     this.micOptions = { ...this.micOptions, ...options };
     const constraints = {
@@ -121,12 +137,12 @@ export class AudioEngine {
       }
     };
     if (this.micOptions.deviceId && this.micOptions.deviceId !== 'default') {
-      constraints.audio.deviceId = { exact: this.micOptions.deviceId };
+      constraints.audio.deviceId = { ideal: this.micOptions.deviceId };
     }
 
     this.micStream = await navigator.mediaDevices.getUserMedia(constraints);
     this.micSource = this.ctx.createMediaStreamSource(this.micStream);
-    // Connect mic ONLY to analyser and recordDest (never to speakers to prevent feedback)
+    // Connect mic ONLY to analyser and recordDest (prevents speaker feedback)
     this.micSource.connect(this.analyser);
     this.micSource.connect(this.recordDest);
     this.mode = 'mic';
@@ -139,7 +155,9 @@ export class AudioEngine {
       this.micSource = null;
     }
     if (this.micStream) {
-      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch {}
+      });
       this.micStream = null;
     }
     if (this.mode === 'mic') {
@@ -149,18 +167,18 @@ export class AudioEngine {
 
   // ---- IMPORTED AUDIO FILE ----
   async loadFile(file) {
-    this.ensureContext();
+    await this.ensureContext();
     this.stopMic();
     this.stopDemo();
 
-    if (this.fileObjectUrl) {
-      URL.revokeObjectURL(this.fileObjectUrl);
-    }
+    const oldUrl = this.fileObjectUrl;
 
     if (!this.audioEl) {
       this.audioEl = new Audio();
       this.audioEl.crossOrigin = 'anonymous';
       this.audioEl.preload = 'auto';
+      this.audioEl.playsInline = true;
+      this.audioEl.setAttribute('playsinline', '');
       this.audioEl.addEventListener('ended', () => {
         if (typeof this.onFileEnded === 'function') {
           this.onFileEnded();
@@ -177,35 +195,47 @@ export class AudioEngine {
     this.audioEl.src = this.fileObjectUrl;
     this.audioEl.load();
 
+    if (oldUrl) {
+      setTimeout(() => URL.revokeObjectURL(oldUrl), 1000);
+    }
+
     await new Promise((resolve, reject) => {
-      const onLoaded = () => {
+      if (this.audioEl.readyState >= 1) return resolve();
+      const timeout = setTimeout(() => {
+        cleanup();
+        reject(new Error('讀取音訊檔逾時，請確認檔案格式'));
+      }, 12000);
+      const cleanup = () => {
+        clearTimeout(timeout);
         this.audioEl.removeEventListener('loadedmetadata', onLoaded);
         this.audioEl.removeEventListener('error', onErr);
-        resolve();
       };
-      const onErr = (e) => {
-        this.audioEl.removeEventListener('loadedmetadata', onLoaded);
-        this.audioEl.removeEventListener('error', onErr);
-        reject(new Error('無法解碼此音訊檔案'));
-      };
+      const onLoaded = () => { cleanup(); resolve(); };
+      const onErr = () => { cleanup(); reject(new Error('無法解碼此音訊檔案')); };
       this.audioEl.addEventListener('loadedmetadata', onLoaded);
       this.audioEl.addEventListener('error', onErr);
     });
 
     this.mode = 'file';
     this.applyMonitorGain();
-    await this.audioEl.play();
+    try {
+      await this.audioEl.play();
+    } catch {
+      // Mobile browsers may require tapping play button explicitly
+    }
     return { name: this.fileName, duration: this.audioEl.duration };
   }
 
-  playFile() {
+  async playFile() {
     if (!this.audioEl || !this.audioEl.src) return;
-    this.ensureContext();
+    await this.ensureContext();
     this.stopMic();
     this.stopDemo();
     this.mode = 'file';
     this.applyMonitorGain();
-    return this.audioEl.play();
+    try {
+      await this.audioEl.play();
+    } catch {}
   }
 
   pauseFile() {
@@ -254,18 +284,17 @@ export class AudioEngine {
   }
 
   applyMonitorGain() {
-    if (!this.monitorGain) return;
+    if (!this.monitorGain || !this.ctx) return;
     const isFileMuted = this.muted || this.exportMuted;
-    if (this.mode === 'demo') {
-      this.monitorGain.gain.setTargetAtTime(this.demoMuted ? 0 : this.demoVolume, this.ctx.currentTime, 0.02);
-    } else {
-      this.monitorGain.gain.setTargetAtTime(isFileMuted ? 0 : this.volume, this.ctx.currentTime, 0.02);
-    }
+    const target = this.mode === 'demo'
+      ? (this.demoMuted ? 0 : this.demoVolume)
+      : (isFileMuted ? 0 : this.volume);
+    this.monitorGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
   }
 
   // ---- PROCEDURAL DEMO SYNTH ----
-  startDemo(pattern = this.demoPattern) {
-    this.ensureContext();
+  async startDemo(pattern = this.demoPattern) {
+    await this.ensureContext();
     this.stopMic();
     this.pauseFile();
     this.stopDemo();
@@ -284,9 +313,10 @@ export class AudioEngine {
     }
     this.applyMonitorGain();
 
-    const stepMs = pattern === 'dnb' ? 86 : pattern === 'ambient' ? 220 : 120;
+    const stepMs = pattern === 'dnb' ? 92 : pattern === 'ambient' ? 220 : 120;
     const tick = () => {
       if (!this.demoPlaying || this.mode !== 'demo') return;
+      if (document.hidden || !this.ctx || this.ctx.state !== 'running') return;
       this.triggerDemoStep(this.demoStep++);
     };
     tick();
@@ -319,10 +349,7 @@ export class AudioEngine {
     const p = this.demoPattern;
 
     // Kick drum
-    const kickHits =
-      p === 'dnb' ? [0, 10] :
-      p === 'ambient' ? [0, 8] :
-      [0, 4, 8, 12];
+    const kickHits = p === 'dnb' ? [0, 10] : p === 'ambient' ? [0, 8] : [0, 4, 8, 12];
     if (kickHits.includes(step % 16)) {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -337,15 +364,11 @@ export class AudioEngine {
       osc.stop(t + 0.25);
     }
 
-    // Snare / Clap
-    const snareHits = p === 'dnb' ? [4, 12] : p === 'electronic' ? [4, 12] : [];
-    if (snareHits.includes(step % 16)) {
-      const bufSize = Math.floor(this.ctx.sampleRate * 0.12);
-      const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.3));
+    // Snare / Clap (reusing pre-baked noise buffer)
+    const snareHits = p === 'dnb' || p === 'electronic' ? [4, 12] : [];
+    if (this.noiseBuffer && snareHits.includes(step % 16)) {
       const src = this.ctx.createBufferSource();
-      src.buffer = buf;
+      src.buffer = this.noiseBuffer;
       const flt = this.ctx.createBiquadFilter();
       flt.type = 'bandpass';
       flt.frequency.value = 1800;
@@ -356,26 +379,24 @@ export class AudioEngine {
       flt.connect(g);
       g.connect(this.demoMaster);
       src.start(t);
+      src.stop(t + 0.13);
     }
 
-    // Hi-hat
-    if (p !== 'ambient' && (step % 2 === 1 || (p === 'dnb' && step % 1 === 0))) {
-      const bufSize = Math.floor(this.ctx.sampleRate * 0.04);
-      const buf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.25));
+    // Hi-hat (reusing pre-baked noise buffer)
+    if (this.noiseBuffer && p !== 'ambient' && (step % 2 === 1 || p === 'dnb')) {
       const src = this.ctx.createBufferSource();
-      src.buffer = buf;
+      src.buffer = this.noiseBuffer;
       const flt = this.ctx.createBiquadFilter();
       flt.type = 'highpass';
       flt.frequency.value = 6500;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(step % 4 === 2 ? 0.22 : 0.12, t);
+      g.gain.setValueAtTime(step % 4 === 2 ? 0.22 : 0.11, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
       src.connect(flt);
       flt.connect(g);
       g.connect(this.demoMaster);
       src.start(t);
+      src.stop(t + 0.045);
     }
 
     // Melodic Synth / Bassline
@@ -409,7 +430,7 @@ export class AudioEngine {
   // ---- REALTIME ANALYSIS FRAME ----
   analyze(config) {
     const hasActiveSource =
-      this.analyser &&
+      Boolean(this.analyser) &&
       (this.mode === 'mic' ||
         (this.mode === 'file' && this.audioEl && !this.audioEl.paused) ||
         (this.mode === 'demo' && this.demoPlaying));
@@ -418,9 +439,8 @@ export class AudioEngine {
       this.analyser.getByteFrequencyData(this.freqData);
       this.analyser.getByteTimeDomainData(this.timeData);
     } else {
-      // Gentle idle decay
       for (let i = 0; i < this.freqData.length; i++) {
-        this.freqData[i] = Math.floor(this.freqData[i] * 0.9);
+        this.freqData[i] = (this.freqData[i] * 0.9) | 0;
       }
       this.timeData.fill(128);
     }
@@ -431,7 +451,6 @@ export class AudioEngine {
     const midW = config.mid;
     const trebleW = config.treble;
 
-    // Band averages (0..1)
     const bassEnd = Math.max(2, Math.floor(len * 0.08));
     const midEnd = Math.max(bassEnd + 2, Math.floor(len * 0.35));
     const trebleEnd = Math.max(midEnd + 2, Math.floor(len * 0.85));
@@ -444,9 +463,8 @@ export class AudioEngine {
     const bass = Math.min(1.8, (bassSum / (bassEnd * 255)) * gain * bassW);
     const mid = Math.min(1.8, (midSum / ((midEnd - bassEnd) * 255)) * gain * midW);
     const treble = Math.min(1.8, (trebleSum / ((trebleEnd - midEnd) * 255)) * gain * trebleW);
-    const energy = (bass * 0.5 + mid * 0.35 + treble * 0.15);
+    const energy = bass * 0.5 + mid * 0.35 + treble * 0.15;
 
-    // RMS dB calculation from timeData
     let sq = 0;
     for (let i = 0; i < this.timeData.length; i++) {
       const n = (this.timeData[i] - 128) / 128;
@@ -455,11 +473,12 @@ export class AudioEngine {
     const rms = Math.sqrt(sq / this.timeData.length);
     this.rmsDb = rms > 0.0001 ? Math.max(-60, 20 * Math.log10(rms)) : -Infinity;
 
-    // Beat detection (rolling energy flux)
     const now = performance.now();
     this.energyHistory.push(bass);
     if (this.energyHistory.length > 42) this.energyHistory.shift();
-    const avgBass = this.energyHistory.reduce((a, b) => a + b, 0) / this.energyHistory.length;
+    let histSum = 0;
+    for (let i = 0; i < this.energyHistory.length; i++) histSum += this.energyHistory[i];
+    const avgBass = histSum / this.energyHistory.length;
 
     let isBeat = false;
     if (hasActiveSource && bass > Math.max(0.28, avgBass * 1.32) && now - this.lastBeatTime > 240) {
@@ -469,26 +488,27 @@ export class AudioEngine {
       if (dt > 250 && dt < 1500) {
         this.beatIntervals.push(dt);
         if (this.beatIntervals.length > 12) this.beatIntervals.shift();
-        const avgDt = this.beatIntervals.reduce((a, b) => a + b, 0) / this.beatIntervals.length;
-        this.bpm = Math.round(60000 / avgDt);
+        let dtSum = 0;
+        for (let i = 0; i < this.beatIntervals.length; i++) dtSum += this.beatIntervals[i];
+        this.bpm = Math.round(60000 / (dtSum / this.beatIntervals.length));
       }
       this.beatEnvelope = 1.0;
     } else {
       this.beatEnvelope *= 0.88;
     }
 
-    // Resample frequency bins to requested density with EQ weighting + log spacing
     const count = config.density;
-    const bins = new Float32Array(count);
+    if (!this._bins || this._bins.length !== count) {
+      this._bins = new Float32Array(count);
+    }
+    const bins = this._bins;
     for (let i = 0; i < count; i++) {
       const t = i / count;
-      // Log-ish curve so bass and mids get rich representation
       const idx = Math.min(len - 1, Math.floor(Math.pow(t, 1.55) * (len * 0.72)));
       const weight = t < 0.22 ? bassW : t < 0.62 ? midW : trebleW;
       const val = Math.min(1.6, (this.freqData[idx] / 255) * gain * weight);
       bins[i] = val;
 
-      // Peak cap falloff
       if (i < this.peakCaps.length) {
         if (val > this.peakCaps[i]) this.peakCaps[i] = val;
         else this.peakCaps[i] = Math.max(0, this.peakCaps[i] - 0.012);

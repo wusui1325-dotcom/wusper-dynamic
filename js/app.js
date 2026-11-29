@@ -19,22 +19,41 @@ const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 let isSeeking = false;
 let muteDuringExport = false;
 let preExportLoop = false;
+let logoObjUrl = null;
+let bgObjUrl = null;
 
 // Canvas setup
 const canvas = $('visualizer-canvas');
-const ctx = canvas.getContext('2d');
+const ctx = canvas.getContext('2d', { alpha: false });
 let viewW = 1280;
 let viewH = 720;
 
+const isMobileViewport = () => window.innerWidth <= 820;
+
 function resizeCanvas() {
   const stage = $('stage');
+  if (!stage) return;
   const rect = stage.getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  viewW = Math.max(320, Math.floor(rect.width));
-  viewH = Math.max(240, Math.floor(rect.height));
+  const dpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.5 : 2);
+  viewW = Math.max(1, Math.floor(rect.width));
+  viewH = Math.max(1, Math.floor(rect.height));
   canvas.width = Math.floor(viewW * dpr);
   canvas.height = Math.floor(viewH * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function setDrawerOpen(open) {
+  const drawer = $('control-drawer');
+  const backdrop = $('drawer-backdrop');
+  const toggleBtn = $('btn-toggle-drawer');
+
+  drawer.classList.toggle('collapsed', !open);
+  toggleBtn.classList.toggle('active', open);
+  backdrop.classList.toggle('show', open && isMobileViewport());
+
+  if (!isMobileViewport()) {
+    setTimeout(resizeCanvas, 240);
+  }
 }
 
 function formatTime(sec) {
@@ -59,7 +78,6 @@ function showToast(message, iconKey = 'checkCircle') {
 
 // ---- BUILD DYNAMIC UI GRIDS ----
 function buildDynamicControls() {
-  // 12 Shapes Grid
   const shapeGrid = $('shape-grid');
   shapeGrid.innerHTML = SHAPES.map((s) => `
     <button class="shape-btn ${s.id === config.shape ? 'active' : ''}" data-shape="${s.id}" type="button">
@@ -75,7 +93,6 @@ function buildDynamicControls() {
     });
   });
 
-  // Presets Grid
   const presetGrid = $('preset-grid');
   presetGrid.innerHTML = PRESETS.map((p) => `
     <button class="shape-btn" data-preset="${p.id}" type="button">
@@ -94,7 +111,6 @@ function buildDynamicControls() {
     });
   });
 
-  // Palettes Grid
   const paletteGrid = $('palette-grid');
   paletteGrid.innerHTML = PALETTES.map((p) => `
     <button class="palette-btn ${p.id === config.palette ? 'active' : ''}" data-palette="${p.id}" type="button">
@@ -208,30 +224,24 @@ function updateSourceAndActionButtons() {
   const isRecMic = recorder.isRecording && recorder.recordingKind === 'mic';
   const isExportingFile = recorder.isRecording && recorder.recordingKind === 'file-export';
 
-  // Source tabs
   $('src-mic-btn').classList.toggle('active', isMic);
   $('src-file-btn').classList.toggle('active', isFile);
   $('src-demo-btn').classList.toggle('active', isDemo);
 
-  // Bottom dock visibility
   $('dock-file-controls').classList.toggle('hidden', !isFile);
   $('dock-mic-controls').classList.toggle('hidden', !isMic);
   $('dock-demo-controls').classList.toggle('hidden', !isDemo);
 
-  // Idle overlay
   const isIdle = audioEngine.mode === 'idle' && !fileLoaded;
   $('idle-overlay').classList.toggle('hidden', !isIdle);
 
-  // Top bar primary action buttons
   $('top-export-video-btn').classList.toggle('hidden', !isFile || isExportingFile);
   $('top-export-video-btn').disabled = !fileLoaded;
-
   $('top-cancel-export-btn').classList.toggle('hidden', !isExportingFile);
 
   $('top-start-rec-btn').classList.toggle('hidden', !isMic || isRecMic);
   $('top-stop-rec-btn').classList.toggle('hidden', !isRecMic);
 
-  // Dock mic buttons
   $('dock-start-rec-btn').classList.toggle('hidden', isRecMic);
   $('dock-stop-rec-btn').classList.toggle('hidden', !isRecMic);
   $('mic-rec-timer').classList.toggle('hidden', !isRecMic);
@@ -240,7 +250,6 @@ function updateSourceAndActionButtons() {
   $('mic-toggle-label').textContent = micActive ? '停用麥克風' : '啟用麥克風';
   setSlotIcon($('btn-mic-toggle').querySelector('.icon-slot'), micActive ? 'micOff' : 'mic');
 
-  // Panel Export & Record buttons
   $('panel-export-video-btn').classList.toggle('hidden', isExportingFile);
   $('panel-export-video-btn').disabled = !fileLoaded || isRecMic;
   $('panel-cancel-export-btn').classList.toggle('hidden', !isExportingFile);
@@ -248,10 +257,8 @@ function updateSourceAndActionButtons() {
   $('panel-start-rec-btn').disabled = isRecMic || isExportingFile;
   $('panel-stop-rec-btn').disabled = !isRecMic;
 
-  // Export banner
   $('export-banner').classList.toggle('hidden', !isExportingFile);
 
-  // Play/Pause icon
   const filePlaying = audioEngine.mode === 'file' && audioEngine.audioEl && !audioEngine.audioEl.paused;
   setSlotIcon($('btn-play-pause').querySelector('.icon-slot'), filePlaying ? 'pause' : 'play');
 
@@ -259,7 +266,6 @@ function updateSourceAndActionButtons() {
   $('demo-toggle-label').textContent = demoPlaying ? '暫停示範' : '繼續示範';
   setSlotIcon($('btn-demo-toggle').querySelector('.icon-slot'), demoPlaying ? 'pause' : 'play');
 
-  // Status dot & text
   const dot = $('status-dot');
   dot.classList.remove('live', 'rec');
   if (isRecMic) {
@@ -299,12 +305,16 @@ async function refreshMicDevices() {
   } catch {}
 }
 
-async function activateMic() {
+async function activateMic(forceRestart = false) {
   if (recorder.isRecording) {
     showToast('請先結束目前的錄製或匯出', 'stopSquare');
     return;
   }
   currentSourceTab = 'mic';
+  if (audioEngine.mode === 'mic' && !forceRestart) {
+    updateSourceAndActionButtons();
+    return;
+  }
   try {
     await audioEngine.startMic({
       deviceId: $('mic-device-select').value,
@@ -353,12 +363,11 @@ async function startFileVideoExport() {
   if (recorder.isRecording) return;
 
   currentSourceTab = 'file';
-  audioEngine.ensureContext();
+  await audioEngine.ensureContext();
   audioEngine.stopMic();
   audioEngine.stopDemo();
   audioEngine.mode = 'file';
 
-  // Temporarily disable loop so 'ended' triggers export completion
   preExportLoop = audioEngine.audioEl.loop;
   audioEngine.setFileLoop(false);
   audioEngine.setExportMuted(muteDuringExport);
@@ -374,9 +383,12 @@ async function startFileVideoExport() {
 
   $('export-banner-res').textContent = `${w}×${h} · ${recorder.fps} FPS · ${recorder.bitrateMbps} Mbps`;
 
+  if (isMobileViewport()) setDrawerOpen(false);
+
   const started = recorder.start({
     kind: 'file-export',
     audioStream: audioEngine.getRecordAudioStream(),
+    bgColor: config.bgColor,
     filenameBase: audioEngine.fileName || 'wusper-dynamic',
     onFinish: ({ canceled, filename }) => {
       audioEngine.setFileLoop(preExportLoop);
@@ -428,9 +440,12 @@ async function startMicRecording() {
     bitrateMbps: Number($('ctrl-bitrate').value)
   });
 
+  if (isMobileViewport()) setDrawerOpen(false);
+
   const started = recorder.start({
     kind: 'mic',
     audioStream: audioEngine.getRecordAudioStream(),
+    bgColor: config.bgColor,
     filenameBase: 'wusper-mic-recording',
     onFinish: ({ canceled, filename }) => {
       updateSourceAndActionButtons();
@@ -457,7 +472,6 @@ function stopMicRecordingAndExport() {
   }
 }
 
-// Auto-finish file export when audio track ends
 audioEngine.onFileEnded = () => {
   if (recorder.isRecording && recorder.recordingKind === 'file-export') {
     recorder.stop(false);
@@ -476,22 +490,42 @@ function takeSnapshot() {
   showToast('已儲存高清 PNG 截圖', 'camera');
 }
 
+function toggleUiTheme() {
+  const html = document.documentElement;
+  const next = html.getAttribute('data-ui-theme') === 'dark' ? 'light' : 'dark';
+  html.setAttribute('data-ui-theme', next);
+  showToast(next === 'dark' ? 'UI 主題：極簡黑底' : 'UI 主題：極簡白底', 'contrast');
+}
+
+function toggleZen() {
+  if (isMobileViewport()) setDrawerOpen(false);
+  const isZen = $('app').classList.toggle('zen-mode');
+  $('btn-exit-zen').classList.toggle('hidden', !isZen);
+  setTimeout(resizeCanvas, 40);
+}
+
 // ---- EVENT BINDINGS ----
 function bindEvents() {
-  window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('resize', () => {
+    resizeCanvas();
+    const drawerOpen = !$('control-drawer').classList.contains('collapsed');
+    $('drawer-backdrop').classList.toggle('show', drawerOpen && isMobileViewport());
+  });
+  window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 120));
+  window.visualViewport?.addEventListener('resize', resizeCanvas);
 
   // Idle actions
-  $('idle-mic-btn').addEventListener('click', activateMic);
+  $('idle-mic-btn').addEventListener('click', () => activateMic());
   $('idle-file-btn').addEventListener('click', () => $('audio-file-input').click());
-  $('idle-demo-btn').addEventListener('click', () => {
+  $('idle-demo-btn').addEventListener('click', async () => {
     currentSourceTab = 'demo';
-    audioEngine.startDemo();
+    await audioEngine.startDemo();
     updateSourceAndActionButtons();
     showToast('已啟動內建示範音源', 'sparkles');
   });
 
   // Top source switcher
-  $('src-mic-btn').addEventListener('click', activateMic);
+  $('src-mic-btn').addEventListener('click', () => activateMic());
   $('src-file-btn').addEventListener('click', () => {
     if (recorder.isRecording) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
     currentSourceTab = 'file';
@@ -504,10 +538,10 @@ function bindEvents() {
     }
     updateSourceAndActionButtons();
   });
-  $('src-demo-btn').addEventListener('click', () => {
+  $('src-demo-btn').addEventListener('click', async () => {
     if (recorder.isRecording) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
     currentSourceTab = 'demo';
-    audioEngine.startDemo();
+    await audioEngine.startDemo();
     updateSourceAndActionButtons();
   });
 
@@ -554,9 +588,12 @@ function bindEvents() {
     audioEngine.playFile();
     updateSourceAndActionButtons();
   });
-  $('seek-slider').addEventListener('pointerdown', () => { isSeeking = true; });
-  $('seek-slider').addEventListener('pointerup', () => { isSeeking = false; });
-  $('seek-slider').addEventListener('input', (e) => {
+  const seekEl = $('seek-slider');
+  seekEl.addEventListener('pointerdown', () => { isSeeking = true; });
+  seekEl.addEventListener('pointerup', () => { isSeeking = false; });
+  seekEl.addEventListener('pointercancel', () => { isSeeking = false; });
+  seekEl.addEventListener('change', () => { isSeeking = false; });
+  seekEl.addEventListener('input', (e) => {
     const val = Number(e.target.value);
     $('time-current').textContent = formatTime(val);
     audioEngine.seekFile(val);
@@ -594,20 +631,20 @@ function bindEvents() {
   });
 
   // Demo dock controls
-  $('btn-demo-toggle').addEventListener('click', () => {
+  $('btn-demo-toggle').addEventListener('click', async () => {
     if (audioEngine.demoPlaying) {
       audioEngine.stopDemo();
       currentSourceTab = 'demo';
     } else {
-      audioEngine.startDemo();
+      await audioEngine.startDemo();
     }
     updateSourceAndActionButtons();
   });
   document.querySelectorAll('[data-demo-pattern]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       document.querySelectorAll('[data-demo-pattern]').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
-      audioEngine.startDemo(btn.dataset.demoPattern);
+      await audioEngine.startDemo(btn.dataset.demoPattern);
       updateSourceAndActionButtons();
     });
   });
@@ -619,7 +656,7 @@ function bindEvents() {
     audioEngine.setDemoVolume(Number(e.target.value));
   });
 
-  // Export & Record buttons (top + dock + panel)
+  // Export & Record buttons
   $('top-export-video-btn').addEventListener('click', startFileVideoExport);
   $('panel-export-video-btn').addEventListener('click', startFileVideoExport);
   $('top-cancel-export-btn').addEventListener('click', cancelFileVideoExport);
@@ -633,29 +670,24 @@ function bindEvents() {
   $('dock-stop-rec-btn').addEventListener('click', stopMicRecordingAndExport);
   $('panel-stop-rec-btn').addEventListener('click', stopMicRecordingAndExport);
 
-  // Top utility buttons
-  $('btn-snapshot').addEventListener('click', takeSnapshot);
-  $('btn-panel-snapshot').addEventListener('click', takeSnapshot);
-
-  $('btn-randomize').addEventListener('click', () => {
+  // Utility buttons (Desktop + Mobile drawer header)
+  const doRandomize = () => {
     config = randomVisualConfig(config);
     syncControlsToUI();
     showToast('已套用隨機視覺靈感', 'shuffle');
-  });
-
-  $('btn-ui-theme').addEventListener('click', () => {
-    const html = document.documentElement;
-    const next = html.getAttribute('data-ui-theme') === 'dark' ? 'light' : 'dark';
-    html.setAttribute('data-ui-theme', next);
-    showToast(next === 'dark' ? 'UI 主題：極簡黑底' : 'UI 主題：極簡白底', 'contrast');
-  });
-
-  const toggleZen = () => {
-    const isZen = $('app').classList.toggle('zen-mode');
-    $('btn-exit-zen').classList.toggle('hidden', !isZen);
-    setTimeout(resizeCanvas, 40);
   };
+  $('btn-snapshot').addEventListener('click', takeSnapshot);
+  $('btn-panel-snapshot').addEventListener('click', takeSnapshot);
+  $('mob-btn-snapshot').addEventListener('click', () => { setDrawerOpen(false); setTimeout(takeSnapshot, 60); });
+
+  $('btn-randomize').addEventListener('click', doRandomize);
+  $('mob-btn-randomize').addEventListener('click', doRandomize);
+
+  $('btn-ui-theme').addEventListener('click', toggleUiTheme);
+  $('mob-btn-theme').addEventListener('click', toggleUiTheme);
+
   $('btn-zen').addEventListener('click', toggleZen);
+  $('mob-btn-zen').addEventListener('click', toggleZen);
   $('btn-exit-zen').addEventListener('click', toggleZen);
 
   $('btn-fullscreen').addEventListener('click', () => {
@@ -666,11 +698,13 @@ function bindEvents() {
     }
   });
 
+  // Drawer open / close / backdrop
   $('btn-toggle-drawer').addEventListener('click', () => {
-    const collapsed = $('control-drawer').classList.toggle('collapsed');
-    $('btn-toggle-drawer').classList.toggle('active', !collapsed);
-    setTimeout(resizeCanvas, 240);
+    const isCollapsed = $('control-drawer').classList.contains('collapsed');
+    setDrawerOpen(isCollapsed);
   });
+  $('btn-close-drawer').addEventListener('click', () => setDrawerOpen(false));
+  $('drawer-backdrop').addEventListener('click', () => setDrawerOpen(false));
 
   // Drawer tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -737,7 +771,6 @@ function bindEvents() {
     });
   });
 
-  // HUD title
   $('ctrl-hud-title').addEventListener('input', (e) => {
     config.hudTitle = e.target.value;
   });
@@ -760,29 +793,31 @@ function bindEvents() {
     }
   });
 
-  // Mic option toggles + device change
   const restartMicIfActive = () => {
-    if (audioEngine.mode === 'mic' && !recorder.isRecording) activateMic();
+    if (audioEngine.mode === 'mic' && !recorder.isRecording) activateMic(true);
   };
   bindToggle('toggle-echo', restartMicIfActive);
   bindToggle('toggle-noise', restartMicIfActive);
   bindToggle('toggle-agc', restartMicIfActive);
   $('mic-device-select').addEventListener('change', restartMicIfActive);
 
-  // Custom Logo & Background Image
+  // Custom Logo & Background Image (with URL cleanup)
   $('btn-upload-logo').addEventListener('click', () => $('logo-file-input').click());
   $('logo-file-input').addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (logoObjUrl) URL.revokeObjectURL(logoObjUrl);
+    logoObjUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       renderer.setLogoImage(img);
       showToast('已套用中心 Logo 圖片', 'disc');
     };
-    img.src = URL.createObjectURL(file);
+    img.src = logoObjUrl;
     e.target.value = '';
   });
   $('btn-clear-logo').addEventListener('click', () => {
+    if (logoObjUrl) { URL.revokeObjectURL(logoObjUrl); logoObjUrl = null; }
     renderer.setLogoImage(null);
     showToast('已移除中心 Logo', 'trash');
   });
@@ -791,15 +826,18 @@ function bindEvents() {
   $('bg-file-input').addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (bgObjUrl) URL.revokeObjectURL(bgObjUrl);
+    bgObjUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       renderer.setBgImage(img);
       showToast('已套用自訂背景圖片', 'image');
     };
-    img.src = URL.createObjectURL(file);
+    img.src = bgObjUrl;
     e.target.value = '';
   });
   $('btn-clear-bg').addEventListener('click', () => {
+    if (bgObjUrl) { URL.revokeObjectURL(bgObjUrl); bgObjUrl = null; }
     renderer.setBgImage(null);
     showToast('已移除背景圖片', 'trash');
   });
@@ -807,10 +845,12 @@ function bindEvents() {
   // Export / Import JSON config & Reset
   $('btn-export-json').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `wusper-dynamic-preset_${config.shape}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
     showToast('已匯出 JSON 設定檔', 'download');
   });
   $('btn-import-json').addEventListener('click', () => $('json-file-input').click());
@@ -829,6 +869,8 @@ function bindEvents() {
   });
   $('btn-reset-all').addEventListener('click', () => {
     config = { ...DEFAULT_CONFIG };
+    if (logoObjUrl) { URL.revokeObjectURL(logoObjUrl); logoObjUrl = null; }
+    if (bgObjUrl) { URL.revokeObjectURL(bgObjUrl); bgObjUrl = null; }
     renderer.setLogoImage(null);
     renderer.setBgImage(null);
     syncControlsToUI();
@@ -846,12 +888,14 @@ function bindEvents() {
       } else if (currentSourceTab === 'demo') {
         $('btn-demo-toggle').click();
       }
+    } else if (e.key === 'Escape' && isMobileViewport()) {
+      setDrawerOpen(false);
     } else if (e.key.toLowerCase() === 'h') {
       toggleZen();
     } else if (e.key.toLowerCase() === 'f') {
       $('btn-fullscreen').click();
     } else if (e.key.toLowerCase() === 'r') {
-      $('btn-randomize').click();
+      doRandomize();
     } else if (e.key.toLowerCase() === 's') {
       takeSnapshot();
     } else if (e.key.toLowerCase() === 'm') {
@@ -860,74 +904,93 @@ function bindEvents() {
   });
 }
 
-// ---- MAIN 60FPS ANIMATION LOOP ----
+// ---- MAIN ANIMATION LOOP (Single-pass during export + try/catch error boundary) ----
+let lastFrameTime = performance.now();
 let lastTelemetryUpdate = 0;
+
+function blitExportToPreview() {
+  const ew = recorder.width;
+  const eh = recorder.height;
+  ctx.fillStyle = config.bgColor;
+  ctx.fillRect(0, 0, viewW, viewH);
+  const scale = Math.min(viewW / ew, viewH / eh);
+  const dw = ew * scale;
+  const dh = eh * scale;
+  const dx = (viewW - dw) * 0.5;
+  const dy = (viewH - dh) * 0.5;
+  ctx.drawImage(recorder.exportCanvas, dx, dy, dw, dh);
+}
 
 function loop(now) {
   requestAnimationFrame(loop);
 
-  const audio = audioEngine.analyze(config);
-  const trackTitle =
-    audioEngine.mode === 'file' && audioEngine.fileName ? audioEngine.fileName :
-    audioEngine.mode === 'mic' ? 'LIVE MICROPHONE' :
-    audioEngine.mode === 'demo' ? 'DEMO SYNTHESIZER' :
-    'WUSPER DYNAMIC';
+  try {
+    const dt = (now - lastFrameTime) / 1000;
+    lastFrameTime = now;
 
-  const timeLabel =
-    audioEngine.mode === 'file' && audioEngine.audioEl
-      ? `${formatTime(audioEngine.audioEl.currentTime)} / ${formatTime(audioEngine.audioEl.duration)}`
-      : '';
+    const audio = audioEngine.analyze(config);
+    renderer.update(dt, audio, config);
 
-  // Render live preview canvas
-  renderer.render(ctx, viewW, viewH, audio, config, {
-    title: trackTitle,
-    timeLabel,
-    isExport: false
-  });
+    const trackTitle =
+      audioEngine.mode === 'file' && audioEngine.fileName ? audioEngine.fileName :
+      audioEngine.mode === 'mic' ? 'LIVE MICROPHONE' :
+      audioEngine.mode === 'demo' ? 'DEMO SYNTHESIZER' :
+      'WUSPER DYNAMIC';
 
-  // If recording or exporting, render simultaneously to exact-resolution export canvas
-  if (recorder.isRecording) {
-    renderer.render(recorder.exportCtx, recorder.width, recorder.height, audio, config, {
-      title: trackTitle,
-      timeLabel,
-      isExport: true
-    });
-  }
+    const timeLabel =
+      audioEngine.mode === 'file' && audioEngine.audioEl
+        ? `${formatTime(audioEngine.audioEl.currentTime)} / ${formatTime(audioEngine.audioEl.duration)}`
+        : '';
 
-  // Throttled UI telemetry updates (~15fps for crisp DOM performance)
-  if (now - lastTelemetryUpdate > 65) {
-    lastTelemetryUpdate = now;
-
-    $('status-bpm').textContent = audio.bpm > 0 ? `${audio.bpm} BPM` : '-- BPM';
-    $('status-db').textContent = Number.isFinite(audio.rmsDb) ? `${audio.rmsDb.toFixed(1)} dB` : '-∞ dB';
-
-    // Mic level meter
-    if (audioEngine.mode === 'mic') {
-      const pct = Math.min(100, Math.round(audio.rms * 280));
-      $('mic-meter-fill').style.width = `${pct}%`;
+    if (recorder.isRecording) {
+      // Single-pass render to export canvas, then fast GPU blit to preview (eliminates 2x freeze)
+      renderer.render(recorder.exportCtx, recorder.width, recorder.height, audio, config, {
+        title: trackTitle,
+        timeLabel,
+        isExport: true
+      });
+      blitExportToPreview();
+    } else {
+      renderer.render(ctx, viewW, viewH, audio, config, {
+        title: trackTitle,
+        timeLabel,
+        isExport: false
+      });
     }
 
-    // Mic recording timer
-    if (recorder.isRecording && recorder.recordingKind === 'mic') {
-      $('mic-rec-time-text').textContent = formatTime(recorder.getElapsedSeconds());
-    }
+    if (now - lastTelemetryUpdate > 80) {
+      lastTelemetryUpdate = now;
 
-    // Audio file timeline & export progress
-    if (fileLoaded && audioEngine.audioEl) {
-      const cur = audioEngine.audioEl.currentTime || 0;
-      const dur = audioEngine.audioEl.duration || 0;
-      if (!isSeeking) {
-        $('seek-slider').value = String(cur);
-        $('time-current').textContent = formatTime(cur);
+      $('status-bpm').textContent = audio.bpm > 0 ? `${audio.bpm} BPM` : '-- BPM';
+      $('status-db').textContent = Number.isFinite(audio.rmsDb) ? `${audio.rmsDb.toFixed(1)} dB` : '-∞ dB';
+
+      if (audioEngine.mode === 'mic') {
+        const pct = Math.min(100, Math.round(audio.rms * 280));
+        $('mic-meter-fill').style.width = `${pct}%`;
       }
-      if (recorder.isRecording && recorder.recordingKind === 'file-export' && dur > 0) {
-        const pct = Math.min(100, Math.round((cur / dur) * 100));
-        $('export-progress-fill').style.width = `${pct}%`;
-        $('export-banner-pct').textContent = `${pct}%`;
-        $('export-banner-time').textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
-        $('top-export-progress-label').textContent = `取消 ${pct}%`;
+
+      if (recorder.isRecording && recorder.recordingKind === 'mic') {
+        $('mic-rec-time-text').textContent = formatTime(recorder.getElapsedSeconds());
+      }
+
+      if (fileLoaded && audioEngine.audioEl) {
+        const cur = audioEngine.audioEl.currentTime || 0;
+        const dur = audioEngine.audioEl.duration || 0;
+        if (!isSeeking) {
+          $('seek-slider').value = String(cur);
+          $('time-current').textContent = formatTime(cur);
+        }
+        if (recorder.isRecording && recorder.recordingKind === 'file-export' && dur > 0) {
+          const pct = Math.min(100, Math.round((cur / dur) * 100));
+          $('export-progress-fill').style.width = `${pct}%`;
+          $('export-banner-pct').textContent = `${pct}%`;
+          $('export-banner-time').textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
+          $('top-export-progress-label').textContent = `取消 ${pct}%`;
+        }
       }
     }
+  } catch (err) {
+    console.error('[Wusper Dynamic] Render frame error:', err);
   }
 }
 
@@ -936,6 +999,8 @@ function init() {
   buildDynamicControls();
   syncControlsToUI();
   bindEvents();
+  // Start drawer collapsed on mobile so it never blocks the stage!
+  setDrawerOpen(!isMobileViewport());
   resizeCanvas();
   $('codec-info-text').textContent = `輸出編碼：${recorder.mimeInfo.label}`;
   updateSourceAndActionButtons();
