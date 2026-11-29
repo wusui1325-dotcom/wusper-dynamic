@@ -1,5 +1,6 @@
 // Video Recorder & Imported-Audio Video Exporter
-// Hardened: properly stops captureStream tracks on stop/error, broad mobile/desktop codec detection
+// Fixed: prevents corrupted files caused by MIME/extension mismatch, 480p-capped avc1.42E01E,
+// Chrome Android broken fMP4 muxing with WebAudio, and missing initial keyframe.
 
 export class VideoRecorder {
   constructor() {
@@ -16,37 +17,57 @@ export class VideoRecorder {
     this.height = 1080;
     this.fps = 60;
     this.bitrateMbps = 12;
+    this.preferredFormat = 'auto'; // 'auto' | 'webm' | 'mp4'
 
-    this.mimeInfo = this.detectBestMimeType();
+    this.mimeInfo = this.detectBestMimeType('auto');
   }
 
-  detectBestMimeType() {
+  detectBestMimeType(preference = 'auto') {
     if (typeof MediaRecorder === 'undefined') {
       return { mimeType: '', ext: 'webm', label: '此瀏覽器不支援 MediaRecorder' };
     }
-    const candidates = [
-      { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4', label: 'MP4 (H.264 + AAC)' },
-      { mimeType: 'video/mp4;codecs=avc1', ext: 'mp4', label: 'MP4 (H.264)' },
-      { mimeType: 'video/mp4', ext: 'mp4', label: 'MP4 (原生編碼)' },
+
+    // WebM VP8/VP9 + Opus is the most reliable, non-corrupting pipeline on Chrome/Edge/Android/Firefox.
+    // Safari/iOS does not support WebM MediaRecorder and will naturally select MP4.
+    const webmCandidates = [
       { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm', label: 'WebM (VP9 + Opus)' },
       { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm', label: 'WebM (VP8 + Opus)' },
       { mimeType: 'video/webm;codecs=vp9', ext: 'webm', label: 'WebM (VP9)' },
       { mimeType: 'video/webm;codecs=vp8', ext: 'webm', label: 'WebM (VP8)' },
-      { mimeType: 'video/webm', ext: 'webm', label: 'WebM (標準編碼)' }
+      { mimeType: 'video/webm', ext: 'webm', label: 'WebM (標準)' }
     ];
-    for (const c of candidates) {
+
+    // Never use avc1.42E01E (Level 3.0 max 480p, corrupts 720p/1080p!).
+    // Use High/Main Level 4.2 or generic video/mp4 so the browser picks the right level for resolution.
+    const mp4Candidates = [
+      { mimeType: 'video/mp4;codecs=avc1.64002a,mp4a.40.2', ext: 'mp4', label: 'MP4 (H.264 High + AAC)' },
+      { mimeType: 'video/mp4;codecs=avc1.4d002a,mp4a.40.2', ext: 'mp4', label: 'MP4 (H.264 Main + AAC)' },
+      { mimeType: 'video/mp4', ext: 'mp4', label: 'MP4 (原生編碼)' }
+    ];
+
+    const list =
+      preference === 'mp4' ? [...mp4Candidates, ...webmCandidates] :
+      preference === 'webm' ? [...webmCandidates, ...mp4Candidates] :
+      [...webmCandidates, ...mp4Candidates];
+
+    for (const c of list) {
       try {
         if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
       } catch {}
     }
-    return { mimeType: '', ext: 'webm', label: '瀏覽器預設影片格式' };
+    return { mimeType: '', ext: 'webm', label: '瀏覽器預設格式' };
   }
 
-  setSettings({ width, height, fps, bitrateMbps }) {
-    if (width) this.width = width;
-    if (height) this.height = height;
+  setSettings({ width, height, fps, bitrateMbps, format }) {
+    // Force even dimensions (required by H.264 / VP8 / VP9 encoders)
+    if (width) this.width = Math.max(2, width & ~1);
+    if (height) this.height = Math.max(2, height & ~1);
     if (fps) this.fps = fps;
     if (bitrateMbps) this.bitrateMbps = bitrateMbps;
+    if (format) {
+      this.preferredFormat = format;
+      this.mimeInfo = this.detectBestMimeType(format);
+    }
   }
 
   prepareCanvas(bgColor = '#050507') {
@@ -65,6 +86,13 @@ export class VideoRecorder {
     }
   }
 
+  extFromMime(mime) {
+    const m = (mime || '').toLowerCase();
+    if (m.includes('mp4') || m.includes('m4v')) return 'mp4';
+    if (m.includes('matroska') || m.includes('mkv')) return 'mkv';
+    return 'webm';
+  }
+
   start({ kind, audioStream, bgColor, filenameBase, onFinish, onError }) {
     if (this.isRecording) return false;
     if (typeof MediaRecorder === 'undefined' || typeof this.exportCanvas.captureStream !== 'function') {
@@ -72,7 +100,9 @@ export class VideoRecorder {
       return false;
     }
 
+    this.mimeInfo = this.detectBestMimeType(this.preferredFormat);
     this.prepareCanvas(bgColor);
+
     let videoStream;
     try {
       videoStream = this.exportCanvas.captureStream(this.fps);
@@ -84,7 +114,8 @@ export class VideoRecorder {
     this.activeVideoStream = videoStream;
     const tracks = [...videoStream.getVideoTracks()];
     if (audioStream) {
-      audioStream.getAudioTracks().forEach((t) => tracks.push(t));
+      const aTracks = audioStream.getAudioTracks().filter((t) => t.readyState === 'live');
+      aTracks.forEach((t) => tracks.push(t));
     }
     const combinedStream = new MediaStream(tracks);
 
@@ -115,7 +146,9 @@ export class VideoRecorder {
     this._canceled = false;
 
     this.mediaRecorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) this.chunks.push(e.data);
+      if (e.data && e.data.size > 0) {
+        this.chunks.push(e.data);
+      }
     };
 
     this.mediaRecorder.onerror = (e) => {
@@ -123,12 +156,13 @@ export class VideoRecorder {
       this.recordingKind = null;
       this.cleanupVideoStream();
       this.chunks = [];
-      onError?.(e.error || new Error('錄製過程發生錯誤'));
+      onError?.(e.error || new Error('錄製過程發生編碼錯誤'));
     };
 
     this.mediaRecorder.onstop = () => {
       this.isRecording = false;
       const finishedKind = this.recordingKind;
+      const actualMime = this.mediaRecorder?.mimeType || this.mimeInfo.mimeType || 'video/webm';
       this.recordingKind = null;
       this.cleanupVideoStream();
 
@@ -138,13 +172,19 @@ export class VideoRecorder {
         return;
       }
 
-      const blobType = this.mimeInfo.mimeType || 'video/webm';
-      const blob = new Blob(this.chunks, { type: blobType });
+      const blob = new Blob(this.chunks, { type: actualMime });
       this.chunks = [];
 
+      if (blob.size < 1024) {
+        onError?.(new Error('錄製時間過短或編碼器未收到有效畫面，請重試'));
+        return;
+      }
+
+      // Always match file extension to the ACTUAL MediaRecorder mimeType (prevents corrupted file errors!)
+      const actualExt = this.extFromMime(actualMime);
       const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const safeBase = (filenameBase || 'wusper-dynamic').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, '_');
-      const filename = `${safeBase}_${this.width}x${this.height}_${ts}.${this.mimeInfo.ext}`;
+      const filename = `${safeBase}_${this.width}x${this.height}_${ts}.${actualExt}`;
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -153,13 +193,22 @@ export class VideoRecorder {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 15000);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
 
-      onFinish?.({ canceled: false, kind: finishedKind, filename, size: blob.size });
+      const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+      onFinish?.({
+        canceled: false,
+        kind: finishedKind,
+        filename,
+        size: blob.size,
+        sizeLabel: `${sizeMb} MB`,
+        ext: actualExt.toUpperCase()
+      });
     };
 
     try {
-      this.mediaRecorder.start(500);
+      // No small timeslice: lets browser write a single clean container header/moov/cluster structure
+      this.mediaRecorder.start();
     } catch (err) {
       this.isRecording = false;
       this.recordingKind = null;
@@ -174,7 +223,10 @@ export class VideoRecorder {
     if (!this.isRecording || !this.mediaRecorder) return;
     this._canceled = cancel;
     try {
-      if (this.mediaRecorder.state !== 'inactive') {
+      if (this.mediaRecorder.state === 'recording') {
+        try { this.mediaRecorder.requestData(); } catch {}
+        this.mediaRecorder.stop();
+      } else if (this.mediaRecorder.state === 'paused') {
         this.mediaRecorder.stop();
       }
     } catch {

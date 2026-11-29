@@ -1,14 +1,16 @@
-import { ICONS, hydrateIcons, setSlotIcon } from './icons.js?v=20261129-3';
-import { SHAPES, PALETTES, PRESETS, DEFAULT_CONFIG, randomVisualConfig } from './presets.js?v=20261129-3';
-import { AudioEngine } from './audio-engine.js?v=20261129-3';
-import { VisualizerRenderer } from './visualizers.js?v=20261129-3';
-import { VideoRecorder } from './recorder.js?v=20261129-3';
+import { ICONS, hydrateIcons, setSlotIcon } from './icons.js?v=20261129-5';
+import { SHAPES, PALETTES, PRESETS, DEFAULT_CONFIG, randomVisualConfig } from './presets.js?v=20261129-5';
+import { AudioEngine } from './audio-engine.js?v=20261129-5';
+import { VisualizerRenderer } from './visualizers.js?v=20261129-5';
+import { VideoRecorder } from './recorder.js?v=20261129-5';
+import { OfflineVideoExporter } from './offline-exporter.js?v=20261129-5';
 
 const $ = (id) => document.getElementById(id);
 
 const audioEngine = new AudioEngine();
 const renderer = new VisualizerRenderer();
 const recorder = new VideoRecorder();
+const offlineExporter = new OfflineVideoExporter();
 
 let config = { ...DEFAULT_CONFIG };
 let currentSourceTab = 'file'; // 'mic' | 'file' | 'demo'
@@ -222,7 +224,7 @@ function updateSourceAndActionButtons() {
   const isFile = currentSourceTab === 'file';
   const isDemo = currentSourceTab === 'demo';
   const isRecMic = recorder.isRecording && recorder.recordingKind === 'mic';
-  const isExportingFile = recorder.isRecording && recorder.recordingKind === 'file-export';
+  const isExportingFile = offlineExporter.isExporting || (recorder.isRecording && recorder.recordingKind === 'file-export');
 
   $('src-mic-btn').classList.toggle('active', isMic);
   $('src-file-btn').classList.toggle('active', isFile);
@@ -306,7 +308,7 @@ async function refreshMicDevices() {
 }
 
 async function activateMic(forceRestart = false) {
-  if (recorder.isRecording) {
+  if (recorder.isRecording || offlineExporter.isExporting) {
     showToast('請先結束目前的錄製或匯出', 'stopSquare');
     return;
   }
@@ -334,7 +336,7 @@ async function activateMic(forceRestart = false) {
 // ---- AUDIO FILE ACTIONS ----
 async function handleAudioFile(file) {
   if (!file) return;
-  if (recorder.isRecording) {
+  if (recorder.isRecording || offlineExporter.isExporting) {
     showToast('請先結束目前的錄製或匯出', 'stopSquare');
     return;
   }
@@ -354,50 +356,103 @@ async function handleAudioFile(file) {
   }
 }
 
-// ---- EXPORT VIDEO (IMPORTED AUDIO FILE) ----
+// ---- EXPORT VIDEO (IMPORTED AUDIO FILE: ULTRA-FAST OFFLINE FIRST, FALLBACK TO MEDIARECORDER) ----
 async function startFileVideoExport() {
-  if (!fileLoaded || !audioEngine.audioEl) {
+  if (!fileLoaded || !audioEngine.audioEl || !audioEngine.currentFile) {
     showToast('請先匯入音訊檔案再匯出影片', 'fileAudio');
     return;
   }
-  if (recorder.isRecording) return;
+  if (recorder.isRecording || offlineExporter.isExporting) return;
 
   currentSourceTab = 'file';
   await audioEngine.ensureContext();
   audioEngine.stopMic();
   audioEngine.stopDemo();
-  audioEngine.mode = 'file';
+  audioEngine.pauseFile();
 
+  const [w, h] = $('export-res-select').value.split('x').map(Number);
+  const fps = Number(document.querySelector('#fps-group .chip-btn.active')?.dataset.value || 60);
+  const bitrateMbps = Number($('ctrl-bitrate').value);
+  const formatPref = $('export-format-select').value;
+
+  $('export-banner-res').textContent = `${w}×${h} · ${fps} FPS · ${bitrateMbps} Mbps`;
+  $('export-progress-fill').style.width = '0%';
+  $('export-banner-pct').textContent = '0%';
+  $('export-banner-time').textContent = '準備中…';
+  $('export-banner-label').textContent = '離線極速匯出中…';
+  $('top-export-progress-label').textContent = '取消 0%';
+
+  if (isMobileViewport()) setDrawerOpen(false);
+
+  // Try maximum-speed offline MP4 export (does NOT play audio or touch preview canvas)
+  if (formatPref !== 'webm') {
+    try {
+      const exportPromise = offlineExporter.export({
+        audioFile: audioEngine.currentFile,
+        audioCtx: audioEngine.ctx,
+        config: { ...config },
+        width: w,
+        height: h,
+        fps,
+        bitrateMbps,
+        logoImage: renderer.logoImage,
+        bgImage: renderer.bgImage,
+        title: audioEngine.fileName || 'wusper-dynamic',
+        onProgress: ({ pct, currentSec, durationSec, text }) => {
+          $('export-progress-fill').style.width = `${pct}%`;
+          $('export-banner-pct').textContent = `${pct}%`;
+          $('top-export-progress-label').textContent = `取消 ${pct}%`;
+          if (text) $('export-banner-label').textContent = text;
+          if (Number.isFinite(currentSec) && Number.isFinite(durationSec)) {
+            $('export-banner-time').textContent = `${formatTime(currentSec)} / ${formatTime(durationSec)}`;
+          }
+        }
+      });
+      updateSourceAndActionButtons();
+      showToast('已啟動離線極速匯出（不走畫面，最大速度渲染）', 'zap');
+
+      const result = await exportPromise;
+      updateSourceAndActionButtons();
+
+      if (result.canceled) {
+        showToast('已取消影片匯出', 'stopSquare');
+        return;
+      }
+      if (!result.fallback) {
+        showToast(`極速匯出完成 (${result.ext} · ${result.sizeLabel} · 耗時 ${result.elapsedSec}s)`, 'download');
+        return;
+      }
+      showToast(`此裝置不支援離線 MP4（${result.reason}），自動切換相容匯出`, 'film');
+    } catch (err) {
+      updateSourceAndActionButtons();
+      console.error('[Offline Export Error]', err);
+      showToast(`離線匯出失敗，切換相容模式：${err.message}`, 'film');
+    }
+  }
+
+  // Fallback: Real-time MediaRecorder (WebM/MP4)
+  audioEngine.mode = 'file';
   preExportLoop = audioEngine.audioEl.loop;
   audioEngine.setFileLoop(false);
   audioEngine.setExportMuted(muteDuringExport);
   audioEngine.seekFile(0);
 
-  const [w, h] = $('export-res-select').value.split('x').map(Number);
-  recorder.setSettings({
-    width: w,
-    height: h,
-    fps: Number(document.querySelector('#fps-group .chip-btn.active')?.dataset.value || 60),
-    bitrateMbps: Number($('ctrl-bitrate').value)
-  });
-
-  $('export-banner-res').textContent = `${w}×${h} · ${recorder.fps} FPS · ${recorder.bitrateMbps} Mbps`;
-
-  if (isMobileViewport()) setDrawerOpen(false);
+  recorder.setSettings({ width: w, height: h, fps, bitrateMbps, format: formatPref });
+  $('export-banner-label').textContent = '相容模式渲染匯出中…';
 
   const started = recorder.start({
     kind: 'file-export',
     audioStream: audioEngine.getRecordAudioStream(),
     bgColor: config.bgColor,
     filenameBase: audioEngine.fileName || 'wusper-dynamic',
-    onFinish: ({ canceled, filename }) => {
+    onFinish: ({ canceled, filename, sizeLabel, ext }) => {
       audioEngine.setFileLoop(preExportLoop);
       audioEngine.setExportMuted(false);
       updateSourceAndActionButtons();
       if (canceled) {
         showToast('已取消影片匯出', 'stopSquare');
       } else {
-        showToast(`影片匯出完成：${filename}`, 'download');
+        showToast(`匯出完成 (${ext} · ${sizeLabel})：${filename}`, 'download');
       }
     },
     onError: (err) => {
@@ -413,11 +468,14 @@ async function startFileVideoExport() {
       await audioEngine.audioEl.play();
     } catch {}
     updateSourceAndActionButtons();
-    showToast('開始渲染並匯出影片，請保持此分頁開啟', 'film');
   }
 }
 
 function cancelFileVideoExport() {
+  if (offlineExporter.isExporting) {
+    offlineExporter.cancel();
+    return;
+  }
   if (recorder.isRecording && recorder.recordingKind === 'file-export') {
     audioEngine.pauseFile();
     recorder.stop(true);
@@ -437,7 +495,8 @@ async function startMicRecording() {
     width: w,
     height: h,
     fps: Number(document.querySelector('#fps-group .chip-btn.active')?.dataset.value || 60),
-    bitrateMbps: Number($('ctrl-bitrate').value)
+    bitrateMbps: Number($('ctrl-bitrate').value),
+    format: $('export-format-select').value
   });
 
   if (isMobileViewport()) setDrawerOpen(false);
@@ -447,10 +506,10 @@ async function startMicRecording() {
     audioStream: audioEngine.getRecordAudioStream(),
     bgColor: config.bgColor,
     filenameBase: 'wusper-mic-recording',
-    onFinish: ({ canceled, filename }) => {
+    onFinish: ({ canceled, filename, sizeLabel, ext }) => {
       updateSourceAndActionButtons();
       if (!canceled) {
-        showToast(`麥克風錄影已匯出：${filename}`, 'download');
+        showToast(`錄影已匯出 (${ext} · ${sizeLabel})：${filename}`, 'download');
       }
     },
     onError: (err) => {
@@ -527,7 +586,7 @@ function bindEvents() {
   // Top source switcher
   $('src-mic-btn').addEventListener('click', () => activateMic());
   $('src-file-btn').addEventListener('click', () => {
-    if (recorder.isRecording) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
+    if (recorder.isRecording || offlineExporter.isExporting) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
     currentSourceTab = 'file';
     audioEngine.stopMic();
     audioEngine.stopDemo();
@@ -539,7 +598,7 @@ function bindEvents() {
     updateSourceAndActionButtons();
   });
   $('src-demo-btn').addEventListener('click', async () => {
-    if (recorder.isRecording) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
+    if (recorder.isRecording || offlineExporter.isExporting) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
     currentSourceTab = 'demo';
     await audioEngine.startDemo();
     updateSourceAndActionButtons();
@@ -755,6 +814,20 @@ function bindEvents() {
   bindSlider('ctrl-shake', 'shake');
   bindSlider('ctrl-bgOpacity', 'bgOpacity');
 
+  $('export-format-select').addEventListener('change', (e) => {
+    recorder.setSettings({ format: e.target.value });
+    // Use mobile-friendly 720p 30fps default on phones to keep hardware encoders rock-solid
+  if (isMobileViewport()) {
+    $('export-res-select').value = '1280x720';
+    $('ctrl-bitrate').value = '8';
+    $('val-bitrate').textContent = '8 Mbps';
+    document.querySelectorAll('#fps-group .chip-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.value === '30');
+    });
+  }
+  $('codec-info-text').textContent = `輸出編碼：${recorder.mimeInfo.label}`;
+  });
+
   $('ctrl-bitrate').addEventListener('input', (e) => {
     $('val-bitrate').textContent = `${e.target.value} Mbps`;
   });
@@ -927,6 +1000,7 @@ function loop(now) {
   try {
     const dt = (now - lastFrameTime) / 1000;
     lastFrameTime = now;
+    if (offlineExporter.isExporting) return;
 
     const audio = audioEngine.analyze(config);
     renderer.update(dt, audio, config);
@@ -942,7 +1016,7 @@ function loop(now) {
         ? `${formatTime(audioEngine.audioEl.currentTime)} / ${formatTime(audioEngine.audioEl.duration)}`
         : '';
 
-    if (recorder.isRecording) {
+    if (recorder.isRecording || offlineExporter.isExporting) {
       // Single-pass render to export canvas, then fast GPU blit to preview (eliminates 2x freeze)
       renderer.render(recorder.exportCtx, recorder.width, recorder.height, audio, config, {
         title: trackTitle,
@@ -1002,6 +1076,15 @@ function init() {
   // Start drawer collapsed on mobile so it never blocks the stage!
   setDrawerOpen(!isMobileViewport());
   resizeCanvas();
+  // Use mobile-friendly 720p 30fps default on phones to keep hardware encoders rock-solid
+  if (isMobileViewport()) {
+    $('export-res-select').value = '1280x720';
+    $('ctrl-bitrate').value = '8';
+    $('val-bitrate').textContent = '8 Mbps';
+    document.querySelectorAll('#fps-group .chip-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.value === '30');
+    });
+  }
   $('codec-info-text').textContent = `輸出編碼：${recorder.mimeInfo.label}`;
   updateSourceAndActionButtons();
   requestAnimationFrame(loop);

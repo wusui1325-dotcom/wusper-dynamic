@@ -25,6 +25,7 @@ export class AudioEngine {
     this.fileSource = null;
     this.fileObjectUrl = null;
     this.fileName = '';
+    this.currentFile = null;
     this.volume = 0.9;
     this.muted = false;
     this.exportMuted = false;
@@ -190,6 +191,7 @@ export class AudioEngine {
       this.fileSource.connect(this.monitorGain);
     }
 
+    this.currentFile = file;
     this.fileObjectUrl = URL.createObjectURL(file);
     this.fileName = file.name.replace(/\.[^/.]+$/, '');
     this.audioEl.src = this.fileObjectUrl;
