@@ -1,0 +1,945 @@
+import { ICONS, hydrateIcons, setSlotIcon } from './icons.js';
+import { SHAPES, PALETTES, PRESETS, DEFAULT_CONFIG, randomVisualConfig } from './presets.js';
+import { AudioEngine } from './audio-engine.js';
+import { VisualizerRenderer } from './visualizers.js';
+import { VideoRecorder } from './recorder.js';
+
+const $ = (id) => document.getElementById(id);
+
+const audioEngine = new AudioEngine();
+const renderer = new VisualizerRenderer();
+const recorder = new VideoRecorder();
+
+let config = { ...DEFAULT_CONFIG };
+let currentSourceTab = 'file'; // 'mic' | 'file' | 'demo'
+let fileLoaded = false;
+let fileLoop = false;
+let fileSpeedIndex = 2; // 1.0x
+const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+let isSeeking = false;
+let muteDuringExport = false;
+let preExportLoop = false;
+
+// Canvas setup
+const canvas = $('visualizer-canvas');
+const ctx = canvas.getContext('2d');
+let viewW = 1280;
+let viewH = 720;
+
+function resizeCanvas() {
+  const stage = $('stage');
+  const rect = stage.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  viewW = Math.max(320, Math.floor(rect.width));
+  viewH = Math.max(240, Math.floor(rect.height));
+  canvas.width = Math.floor(viewW * dpr);
+  canvas.height = Math.floor(viewH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function formatTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function showToast(message, iconKey = 'checkCircle') {
+  const container = $('toast-container');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span class="icon-slot icon-xs">${ICONS[iconKey] || ICONS.checkCircle}</span><span>${message}</span>`;
+  container.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => {
+    el.classList.remove('show');
+    setTimeout(() => el.remove(), 220);
+  }, 2600);
+}
+
+// ---- BUILD DYNAMIC UI GRIDS ----
+function buildDynamicControls() {
+  // 12 Shapes Grid
+  const shapeGrid = $('shape-grid');
+  shapeGrid.innerHTML = SHAPES.map((s) => `
+    <button class="shape-btn ${s.id === config.shape ? 'active' : ''}" data-shape="${s.id}" type="button">
+      <span class="icon-slot" data-icon="${s.icon}"></span>
+      <span>${s.name}</span>
+    </button>
+  `).join('');
+
+  shapeGrid.querySelectorAll('.shape-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      config.shape = btn.dataset.shape;
+      syncControlsToUI();
+    });
+  });
+
+  // Presets Grid
+  const presetGrid = $('preset-grid');
+  presetGrid.innerHTML = PRESETS.map((p) => `
+    <button class="shape-btn" data-preset="${p.id}" type="button">
+      <span class="icon-slot" data-icon="${p.icon}"></span>
+      <span>${p.name}</span>
+    </button>
+  `).join('');
+
+  presetGrid.querySelectorAll('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = PRESETS.find((p) => p.id === btn.dataset.preset);
+      if (!preset) return;
+      config = { ...config, ...preset.patch };
+      syncControlsToUI();
+      showToast(`已套用預設：${preset.name}`, preset.icon);
+    });
+  });
+
+  // Palettes Grid
+  const paletteGrid = $('palette-grid');
+  paletteGrid.innerHTML = PALETTES.map((p) => `
+    <button class="palette-btn ${p.id === config.palette ? 'active' : ''}" data-palette="${p.id}" type="button">
+      <span class="palette-btn-left">
+        <span class="icon-slot icon-xs" data-icon="${p.icon}"></span>
+        <span>${p.name}</span>
+      </span>
+      <span class="palette-dots">
+        <span class="palette-dot" style="background:${p.c1}"></span>
+        <span class="palette-dot" style="background:${p.c2}"></span>
+      </span>
+    </button>
+  `).join('');
+
+  paletteGrid.querySelectorAll('.palette-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pal = PALETTES.find((p) => p.id === btn.dataset.palette);
+      if (!pal) return;
+      config.palette = pal.id;
+      config.color1 = pal.c1;
+      config.color2 = pal.c2;
+      config.bgColor = pal.bg;
+      config.rainbow = pal.rainbow;
+      syncControlsToUI();
+    });
+  });
+
+  hydrateIcons();
+}
+
+// ---- SYNC STATE -> UI ----
+function syncControlsToUI() {
+  document.querySelectorAll('#shape-grid .shape-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.shape === config.shape);
+  });
+  document.querySelectorAll('#render-style-group .chip-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.value === config.renderStyle);
+  });
+  document.querySelectorAll('#symmetry-group .chip-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.value === config.symmetry);
+  });
+  document.querySelectorAll('#fft-group .chip-btn').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.value) === config.fftSize);
+  });
+  document.querySelectorAll('#palette-grid .palette-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.palette === config.palette);
+  });
+
+  $('ctrl-gain').value = config.gain;
+  $('val-gain').textContent = `${config.gain.toFixed(2)}x`;
+
+  $('ctrl-smoothing').value = config.smoothing;
+  $('val-smoothing').textContent = config.smoothing.toFixed(2);
+  audioEngine.setSmoothing(config.smoothing);
+
+  $('val-fft').textContent = String(config.fftSize);
+  audioEngine.setFFTSize(config.fftSize);
+
+  $('ctrl-bass').value = config.bass;
+  $('val-bass').textContent = `${config.bass.toFixed(2)}x`;
+
+  $('ctrl-mid').value = config.mid;
+  $('val-mid').textContent = `${config.mid.toFixed(2)}x`;
+
+  $('ctrl-treble').value = config.treble;
+  $('val-treble').textContent = `${config.treble.toFixed(2)}x`;
+
+  $('ctrl-density').value = config.density;
+  $('val-density').textContent = String(config.density);
+
+  $('ctrl-scale').value = config.scale;
+  $('val-scale').textContent = `${config.scale.toFixed(2)}x`;
+
+  $('ctrl-rotation').value = config.rotation;
+  $('val-rotation').textContent = config.rotation.toFixed(2);
+
+  $('ctrl-lineWidth').value = config.lineWidth;
+  $('val-lineWidth').textContent = `${config.lineWidth.toFixed(1)} px`;
+
+  $('ctrl-beatPulse').value = config.beatPulse;
+  $('val-beatPulse').textContent = config.beatPulse.toFixed(2);
+
+  $('ctrl-color1').value = config.color1;
+  $('ctrl-color2').value = config.color2;
+  $('ctrl-bgColor').value = config.bgColor;
+
+  $('ctrl-trail').value = config.trail;
+  $('val-trail').textContent = config.trail.toFixed(2);
+
+  $('ctrl-glow').value = config.glow;
+  $('val-glow').textContent = `${config.glow} px`;
+
+  $('ctrl-shake').value = config.shake;
+  $('val-shake').textContent = config.shake.toFixed(2);
+
+  $('ctrl-bgOpacity').value = config.bgOpacity;
+  $('val-bgOpacity').textContent = config.bgOpacity.toFixed(2);
+
+  $('ctrl-hud-title').value = config.hudTitle || '';
+
+  $('toggle-bg-grid').dataset.active = String(config.bgGrid);
+  $('toggle-peak-caps').dataset.active = String(config.peakCaps);
+  $('toggle-hud').dataset.active = String(config.showHud);
+}
+
+// ---- SOURCE & RECORDING UI STATE ----
+function updateSourceAndActionButtons() {
+  const isMic = currentSourceTab === 'mic';
+  const isFile = currentSourceTab === 'file';
+  const isDemo = currentSourceTab === 'demo';
+  const isRecMic = recorder.isRecording && recorder.recordingKind === 'mic';
+  const isExportingFile = recorder.isRecording && recorder.recordingKind === 'file-export';
+
+  // Source tabs
+  $('src-mic-btn').classList.toggle('active', isMic);
+  $('src-file-btn').classList.toggle('active', isFile);
+  $('src-demo-btn').classList.toggle('active', isDemo);
+
+  // Bottom dock visibility
+  $('dock-file-controls').classList.toggle('hidden', !isFile);
+  $('dock-mic-controls').classList.toggle('hidden', !isMic);
+  $('dock-demo-controls').classList.toggle('hidden', !isDemo);
+
+  // Idle overlay
+  const isIdle = audioEngine.mode === 'idle' && !fileLoaded;
+  $('idle-overlay').classList.toggle('hidden', !isIdle);
+
+  // Top bar primary action buttons
+  $('top-export-video-btn').classList.toggle('hidden', !isFile || isExportingFile);
+  $('top-export-video-btn').disabled = !fileLoaded;
+
+  $('top-cancel-export-btn').classList.toggle('hidden', !isExportingFile);
+
+  $('top-start-rec-btn').classList.toggle('hidden', !isMic || isRecMic);
+  $('top-stop-rec-btn').classList.toggle('hidden', !isRecMic);
+
+  // Dock mic buttons
+  $('dock-start-rec-btn').classList.toggle('hidden', isRecMic);
+  $('dock-stop-rec-btn').classList.toggle('hidden', !isRecMic);
+  $('mic-rec-timer').classList.toggle('hidden', !isRecMic);
+
+  const micActive = audioEngine.mode === 'mic';
+  $('mic-toggle-label').textContent = micActive ? '停用麥克風' : '啟用麥克風';
+  setSlotIcon($('btn-mic-toggle').querySelector('.icon-slot'), micActive ? 'micOff' : 'mic');
+
+  // Panel Export & Record buttons
+  $('panel-export-video-btn').classList.toggle('hidden', isExportingFile);
+  $('panel-export-video-btn').disabled = !fileLoaded || isRecMic;
+  $('panel-cancel-export-btn').classList.toggle('hidden', !isExportingFile);
+
+  $('panel-start-rec-btn').disabled = isRecMic || isExportingFile;
+  $('panel-stop-rec-btn').disabled = !isRecMic;
+
+  // Export banner
+  $('export-banner').classList.toggle('hidden', !isExportingFile);
+
+  // Play/Pause icon
+  const filePlaying = audioEngine.mode === 'file' && audioEngine.audioEl && !audioEngine.audioEl.paused;
+  setSlotIcon($('btn-play-pause').querySelector('.icon-slot'), filePlaying ? 'pause' : 'play');
+
+  const demoPlaying = audioEngine.mode === 'demo' && audioEngine.demoPlaying;
+  $('demo-toggle-label').textContent = demoPlaying ? '暫停示範' : '繼續示範';
+  setSlotIcon($('btn-demo-toggle').querySelector('.icon-slot'), demoPlaying ? 'pause' : 'play');
+
+  // Status dot & text
+  const dot = $('status-dot');
+  dot.classList.remove('live', 'rec');
+  if (isRecMic) {
+    dot.classList.add('rec');
+    $('status-text').textContent = 'REC 錄製中';
+  } else if (isExportingFile) {
+    dot.classList.add('rec');
+    $('status-text').textContent = '影片匯出中';
+  } else if (audioEngine.mode === 'mic') {
+    dot.classList.add('live');
+    $('status-text').textContent = '麥克風即時';
+  } else if (filePlaying) {
+    dot.classList.add('live');
+    $('status-text').textContent = '播放中';
+  } else if (demoPlaying) {
+    dot.classList.add('live');
+    $('status-text').textContent = '示範音源';
+  } else {
+    $('status-text').textContent = '待命中';
+  }
+}
+
+// ---- MICROPHONE ACTIONS ----
+async function refreshMicDevices() {
+  try {
+    const mics = await audioEngine.listMicrophones();
+    const sel = $('mic-device-select');
+    const prev = sel.value;
+    sel.innerHTML = '<option value="default">系統預設麥克風</option>';
+    mics.forEach((d, idx) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `麥克風 ${idx + 1}`;
+      sel.appendChild(opt);
+    });
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  } catch {}
+}
+
+async function activateMic() {
+  if (recorder.isRecording) {
+    showToast('請先結束目前的錄製或匯出', 'stopSquare');
+    return;
+  }
+  currentSourceTab = 'mic';
+  try {
+    await audioEngine.startMic({
+      deviceId: $('mic-device-select').value,
+      echoCancellation: $('toggle-echo').dataset.active === 'true',
+      noiseSuppression: $('toggle-noise').dataset.active === 'true',
+      autoGainControl: $('toggle-agc').dataset.active === 'true'
+    });
+    await refreshMicDevices();
+    updateSourceAndActionButtons();
+    showToast('麥克風已啟用，即時波紋運作中', 'mic');
+  } catch (err) {
+    updateSourceAndActionButtons();
+    showToast(`無法存取麥克風：${err.message || '請檢查瀏覽器權限'}`, 'micOff');
+  }
+}
+
+// ---- AUDIO FILE ACTIONS ----
+async function handleAudioFile(file) {
+  if (!file) return;
+  if (recorder.isRecording) {
+    showToast('請先結束目前的錄製或匯出', 'stopSquare');
+    return;
+  }
+  try {
+    currentSourceTab = 'file';
+    const info = await audioEngine.loadFile(file);
+    fileLoaded = true;
+    $('track-name').textContent = info.name;
+    $('time-duration').textContent = formatTime(info.duration);
+    $('seek-slider').max = String(info.duration || 100);
+    audioEngine.setFileLoop(fileLoop);
+    audioEngine.setFileSpeed(SPEEDS[fileSpeedIndex]);
+    updateSourceAndActionButtons();
+    showToast(`已匯入音訊：${info.name}`, 'fileAudio');
+  } catch (err) {
+    showToast(err.message || '匯入音訊檔失敗', 'fileAudio');
+  }
+}
+
+// ---- EXPORT VIDEO (IMPORTED AUDIO FILE) ----
+async function startFileVideoExport() {
+  if (!fileLoaded || !audioEngine.audioEl) {
+    showToast('請先匯入音訊檔案再匯出影片', 'fileAudio');
+    return;
+  }
+  if (recorder.isRecording) return;
+
+  currentSourceTab = 'file';
+  audioEngine.ensureContext();
+  audioEngine.stopMic();
+  audioEngine.stopDemo();
+  audioEngine.mode = 'file';
+
+  // Temporarily disable loop so 'ended' triggers export completion
+  preExportLoop = audioEngine.audioEl.loop;
+  audioEngine.setFileLoop(false);
+  audioEngine.setExportMuted(muteDuringExport);
+  audioEngine.seekFile(0);
+
+  const [w, h] = $('export-res-select').value.split('x').map(Number);
+  recorder.setSettings({
+    width: w,
+    height: h,
+    fps: Number(document.querySelector('#fps-group .chip-btn.active')?.dataset.value || 60),
+    bitrateMbps: Number($('ctrl-bitrate').value)
+  });
+
+  $('export-banner-res').textContent = `${w}×${h} · ${recorder.fps} FPS · ${recorder.bitrateMbps} Mbps`;
+
+  const started = recorder.start({
+    kind: 'file-export',
+    audioStream: audioEngine.getRecordAudioStream(),
+    filenameBase: audioEngine.fileName || 'wusper-dynamic',
+    onFinish: ({ canceled, filename }) => {
+      audioEngine.setFileLoop(preExportLoop);
+      audioEngine.setExportMuted(false);
+      updateSourceAndActionButtons();
+      if (canceled) {
+        showToast('已取消影片匯出', 'stopSquare');
+      } else {
+        showToast(`影片匯出完成：${filename}`, 'download');
+      }
+    },
+    onError: (err) => {
+      audioEngine.setFileLoop(preExportLoop);
+      audioEngine.setExportMuted(false);
+      updateSourceAndActionButtons();
+      showToast(`匯出失敗：${err.message}`, 'stopSquare');
+    }
+  });
+
+  if (started) {
+    try {
+      await audioEngine.audioEl.play();
+    } catch {}
+    updateSourceAndActionButtons();
+    showToast('開始渲染並匯出影片，請保持此分頁開啟', 'film');
+  }
+}
+
+function cancelFileVideoExport() {
+  if (recorder.isRecording && recorder.recordingKind === 'file-export') {
+    audioEngine.pauseFile();
+    recorder.stop(true);
+  }
+}
+
+// ---- MICROPHONE RECORDING (START / STOP & EXPORT) ----
+async function startMicRecording() {
+  if (recorder.isRecording) return;
+  if (audioEngine.mode !== 'mic') {
+    await activateMic();
+    if (audioEngine.mode !== 'mic') return;
+  }
+
+  const [w, h] = $('export-res-select').value.split('x').map(Number);
+  recorder.setSettings({
+    width: w,
+    height: h,
+    fps: Number(document.querySelector('#fps-group .chip-btn.active')?.dataset.value || 60),
+    bitrateMbps: Number($('ctrl-bitrate').value)
+  });
+
+  const started = recorder.start({
+    kind: 'mic',
+    audioStream: audioEngine.getRecordAudioStream(),
+    filenameBase: 'wusper-mic-recording',
+    onFinish: ({ canceled, filename }) => {
+      updateSourceAndActionButtons();
+      if (!canceled) {
+        showToast(`麥克風錄影已匯出：${filename}`, 'download');
+      }
+    },
+    onError: (err) => {
+      updateSourceAndActionButtons();
+      showToast(`錄製發生錯誤：${err.message}`, 'stopSquare');
+    }
+  });
+
+  if (started) {
+    updateSourceAndActionButtons();
+    showToast('開始錄製麥克風與律動畫面', 'recordDot');
+  }
+}
+
+function stopMicRecordingAndExport() {
+  if (recorder.isRecording && recorder.recordingKind === 'mic') {
+    recorder.stop(false);
+    showToast('正在封裝並匯出影片…', 'film');
+  }
+}
+
+// Auto-finish file export when audio track ends
+audioEngine.onFileEnded = () => {
+  if (recorder.isRecording && recorder.recordingKind === 'file-export') {
+    recorder.stop(false);
+  } else {
+    updateSourceAndActionButtons();
+  }
+};
+
+// ---- SNAPSHOT PNG ----
+function takeSnapshot() {
+  const link = document.createElement('a');
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  link.download = `wusper-dynamic_${config.shape}_${ts}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+  showToast('已儲存高清 PNG 截圖', 'camera');
+}
+
+// ---- EVENT BINDINGS ----
+function bindEvents() {
+  window.addEventListener('resize', resizeCanvas);
+
+  // Idle actions
+  $('idle-mic-btn').addEventListener('click', activateMic);
+  $('idle-file-btn').addEventListener('click', () => $('audio-file-input').click());
+  $('idle-demo-btn').addEventListener('click', () => {
+    currentSourceTab = 'demo';
+    audioEngine.startDemo();
+    updateSourceAndActionButtons();
+    showToast('已啟動內建示範音源', 'sparkles');
+  });
+
+  // Top source switcher
+  $('src-mic-btn').addEventListener('click', activateMic);
+  $('src-file-btn').addEventListener('click', () => {
+    if (recorder.isRecording) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
+    currentSourceTab = 'file';
+    audioEngine.stopMic();
+    audioEngine.stopDemo();
+    if (!fileLoaded) {
+      $('audio-file-input').click();
+    } else {
+      audioEngine.mode = 'file';
+    }
+    updateSourceAndActionButtons();
+  });
+  $('src-demo-btn').addEventListener('click', () => {
+    if (recorder.isRecording) return showToast('請先結束目前的錄製或匯出', 'stopSquare');
+    currentSourceTab = 'demo';
+    audioEngine.startDemo();
+    updateSourceAndActionButtons();
+  });
+
+  // File input
+  $('audio-file-input').addEventListener('change', (e) => {
+    if (e.target.files && e.target.files[0]) {
+      handleAudioFile(e.target.files[0]);
+      e.target.value = '';
+    }
+  });
+  $('btn-open-file').addEventListener('click', () => $('audio-file-input').click());
+
+  // Drag & Drop audio onto stage
+  const stage = $('stage');
+  const dropOverlay = $('drop-overlay');
+  let dragDepth = 0;
+  stage.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragDepth++;
+    dropOverlay.classList.add('show');
+  });
+  stage.addEventListener('dragover', (e) => e.preventDefault());
+  stage.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.classList.remove('show');
+  });
+  stage.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.remove('show');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleAudioFile(file);
+  });
+
+  // File transport
+  $('btn-play-pause').addEventListener('click', () => {
+    if (!fileLoaded) return $('audio-file-input').click();
+    audioEngine.toggleFilePlay();
+    updateSourceAndActionButtons();
+  });
+  $('btn-stop-audio').addEventListener('click', () => {
+    if (!fileLoaded) return;
+    audioEngine.seekFile(0);
+    audioEngine.playFile();
+    updateSourceAndActionButtons();
+  });
+  $('seek-slider').addEventListener('pointerdown', () => { isSeeking = true; });
+  $('seek-slider').addEventListener('pointerup', () => { isSeeking = false; });
+  $('seek-slider').addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    $('time-current').textContent = formatTime(val);
+    audioEngine.seekFile(val);
+  });
+  $('btn-loop').addEventListener('click', () => {
+    fileLoop = !fileLoop;
+    audioEngine.setFileLoop(fileLoop);
+    $('btn-loop').classList.toggle('active', fileLoop);
+    showToast(fileLoop ? '已開啟單曲循環' : '已關閉單曲循環', 'repeat');
+  });
+  $('btn-speed').addEventListener('click', () => {
+    fileSpeedIndex = (fileSpeedIndex + 1) % SPEEDS.length;
+    const rate = SPEEDS[fileSpeedIndex];
+    audioEngine.setFileSpeed(rate);
+    $('speed-label').textContent = `${rate.toFixed(rate % 1 === 0 ? 1 : 2)}x`;
+  });
+  $('btn-mute').addEventListener('click', () => {
+    audioEngine.setMuted(!audioEngine.muted);
+    setSlotIcon($('btn-mute').querySelector('.icon-slot'), audioEngine.muted ? 'volumeX' : 'volume2');
+  });
+  $('volume-slider').addEventListener('input', (e) => {
+    audioEngine.setVolume(Number(e.target.value));
+  });
+
+  // Mic dock controls
+  $('btn-mic-toggle').addEventListener('click', () => {
+    if (audioEngine.mode === 'mic') {
+      if (recorder.isRecording) stopMicRecordingAndExport();
+      audioEngine.stopMic();
+      updateSourceAndActionButtons();
+      showToast('已停用麥克風', 'micOff');
+    } else {
+      activateMic();
+    }
+  });
+
+  // Demo dock controls
+  $('btn-demo-toggle').addEventListener('click', () => {
+    if (audioEngine.demoPlaying) {
+      audioEngine.stopDemo();
+      currentSourceTab = 'demo';
+    } else {
+      audioEngine.startDemo();
+    }
+    updateSourceAndActionButtons();
+  });
+  document.querySelectorAll('[data-demo-pattern]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-demo-pattern]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      audioEngine.startDemo(btn.dataset.demoPattern);
+      updateSourceAndActionButtons();
+    });
+  });
+  $('btn-demo-mute').addEventListener('click', () => {
+    audioEngine.setDemoMuted(!audioEngine.demoMuted);
+    setSlotIcon($('btn-demo-mute').querySelector('.icon-slot'), audioEngine.demoMuted ? 'volumeX' : 'volume2');
+  });
+  $('demo-volume-slider').addEventListener('input', (e) => {
+    audioEngine.setDemoVolume(Number(e.target.value));
+  });
+
+  // Export & Record buttons (top + dock + panel)
+  $('top-export-video-btn').addEventListener('click', startFileVideoExport);
+  $('panel-export-video-btn').addEventListener('click', startFileVideoExport);
+  $('top-cancel-export-btn').addEventListener('click', cancelFileVideoExport);
+  $('panel-cancel-export-btn').addEventListener('click', cancelFileVideoExport);
+
+  $('top-start-rec-btn').addEventListener('click', startMicRecording);
+  $('dock-start-rec-btn').addEventListener('click', startMicRecording);
+  $('panel-start-rec-btn').addEventListener('click', startMicRecording);
+
+  $('top-stop-rec-btn').addEventListener('click', stopMicRecordingAndExport);
+  $('dock-stop-rec-btn').addEventListener('click', stopMicRecordingAndExport);
+  $('panel-stop-rec-btn').addEventListener('click', stopMicRecordingAndExport);
+
+  // Top utility buttons
+  $('btn-snapshot').addEventListener('click', takeSnapshot);
+  $('btn-panel-snapshot').addEventListener('click', takeSnapshot);
+
+  $('btn-randomize').addEventListener('click', () => {
+    config = randomVisualConfig(config);
+    syncControlsToUI();
+    showToast('已套用隨機視覺靈感', 'shuffle');
+  });
+
+  $('btn-ui-theme').addEventListener('click', () => {
+    const html = document.documentElement;
+    const next = html.getAttribute('data-ui-theme') === 'dark' ? 'light' : 'dark';
+    html.setAttribute('data-ui-theme', next);
+    showToast(next === 'dark' ? 'UI 主題：極簡黑底' : 'UI 主題：極簡白底', 'contrast');
+  });
+
+  const toggleZen = () => {
+    const isZen = $('app').classList.toggle('zen-mode');
+    $('btn-exit-zen').classList.toggle('hidden', !isZen);
+    setTimeout(resizeCanvas, 40);
+  };
+  $('btn-zen').addEventListener('click', toggleZen);
+  $('btn-exit-zen').addEventListener('click', toggleZen);
+
+  $('btn-fullscreen').addEventListener('click', () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.();
+    } else {
+      document.exitFullscreen?.();
+    }
+  });
+
+  $('btn-toggle-drawer').addEventListener('click', () => {
+    const collapsed = $('control-drawer').classList.toggle('collapsed');
+    $('btn-toggle-drawer').classList.toggle('active', !collapsed);
+    setTimeout(resizeCanvas, 240);
+  });
+
+  // Drawer tabs
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $(`tab-${btn.dataset.tab}`).classList.add('active');
+    });
+  });
+
+  // Chip groups
+  document.querySelectorAll('#render-style-group .chip-btn').forEach((b) => {
+    b.addEventListener('click', () => { config.renderStyle = b.dataset.value; syncControlsToUI(); });
+  });
+  document.querySelectorAll('#symmetry-group .chip-btn').forEach((b) => {
+    b.addEventListener('click', () => { config.symmetry = b.dataset.value; syncControlsToUI(); });
+  });
+  document.querySelectorAll('#fft-group .chip-btn').forEach((b) => {
+    b.addEventListener('click', () => { config.fftSize = Number(b.dataset.value); syncControlsToUI(); });
+  });
+  document.querySelectorAll('#fps-group .chip-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#fps-group .chip-btn').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+    });
+  });
+
+  // Sliders
+  const bindSlider = (id, key, transform = Number) => {
+    $(id).addEventListener('input', (e) => {
+      config[key] = transform(e.target.value);
+      syncControlsToUI();
+    });
+  };
+  bindSlider('ctrl-gain', 'gain');
+  bindSlider('ctrl-smoothing', 'smoothing');
+  bindSlider('ctrl-bass', 'bass');
+  bindSlider('ctrl-mid', 'mid');
+  bindSlider('ctrl-treble', 'treble');
+  bindSlider('ctrl-density', 'density', (v) => Math.round(Number(v)));
+  bindSlider('ctrl-scale', 'scale');
+  bindSlider('ctrl-rotation', 'rotation');
+  bindSlider('ctrl-lineWidth', 'lineWidth');
+  bindSlider('ctrl-beatPulse', 'beatPulse');
+  bindSlider('ctrl-trail', 'trail');
+  bindSlider('ctrl-glow', 'glow', (v) => Math.round(Number(v)));
+  bindSlider('ctrl-shake', 'shake');
+  bindSlider('ctrl-bgOpacity', 'bgOpacity');
+
+  $('ctrl-bitrate').addEventListener('input', (e) => {
+    $('val-bitrate').textContent = `${e.target.value} Mbps`;
+  });
+
+  // Custom colors
+  ['ctrl-color1', 'ctrl-color2', 'ctrl-bgColor'].forEach((id) => {
+    $(id).addEventListener('input', () => {
+      config.color1 = $('ctrl-color1').value;
+      config.color2 = $('ctrl-color2').value;
+      config.bgColor = $('ctrl-bgColor').value;
+      config.rainbow = false;
+      config.palette = 'custom';
+      syncControlsToUI();
+    });
+  });
+
+  // HUD title
+  $('ctrl-hud-title').addEventListener('input', (e) => {
+    config.hudTitle = e.target.value;
+  });
+
+  // Toggle rows
+  const bindToggle = (id, onToggle) => {
+    $(id).addEventListener('click', () => {
+      const next = $(id).dataset.active !== 'true';
+      $(id).dataset.active = String(next);
+      onToggle(next);
+    });
+  };
+  bindToggle('toggle-bg-grid', (v) => { config.bgGrid = v; });
+  bindToggle('toggle-peak-caps', (v) => { config.peakCaps = v; });
+  bindToggle('toggle-hud', (v) => { config.showHud = v; });
+  bindToggle('toggle-mute-export', (v) => {
+    muteDuringExport = v;
+    if (recorder.isRecording && recorder.recordingKind === 'file-export') {
+      audioEngine.setExportMuted(v);
+    }
+  });
+
+  // Mic option toggles + device change
+  const restartMicIfActive = () => {
+    if (audioEngine.mode === 'mic' && !recorder.isRecording) activateMic();
+  };
+  bindToggle('toggle-echo', restartMicIfActive);
+  bindToggle('toggle-noise', restartMicIfActive);
+  bindToggle('toggle-agc', restartMicIfActive);
+  $('mic-device-select').addEventListener('change', restartMicIfActive);
+
+  // Custom Logo & Background Image
+  $('btn-upload-logo').addEventListener('click', () => $('logo-file-input').click());
+  $('logo-file-input').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const img = new Image();
+    img.onload = () => {
+      renderer.setLogoImage(img);
+      showToast('已套用中心 Logo 圖片', 'disc');
+    };
+    img.src = URL.createObjectURL(file);
+    e.target.value = '';
+  });
+  $('btn-clear-logo').addEventListener('click', () => {
+    renderer.setLogoImage(null);
+    showToast('已移除中心 Logo', 'trash');
+  });
+
+  $('btn-upload-bg').addEventListener('click', () => $('bg-file-input').click());
+  $('bg-file-input').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const img = new Image();
+    img.onload = () => {
+      renderer.setBgImage(img);
+      showToast('已套用自訂背景圖片', 'image');
+    };
+    img.src = URL.createObjectURL(file);
+    e.target.value = '';
+  });
+  $('btn-clear-bg').addEventListener('click', () => {
+    renderer.setBgImage(null);
+    showToast('已移除背景圖片', 'trash');
+  });
+
+  // Export / Import JSON config & Reset
+  $('btn-export-json').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `wusper-dynamic-preset_${config.shape}.json`;
+    a.click();
+    showToast('已匯出 JSON 設定檔', 'download');
+  });
+  $('btn-import-json').addEventListener('click', () => $('json-file-input').click());
+  $('json-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      config = { ...DEFAULT_CONFIG, ...parsed };
+      syncControlsToUI();
+      showToast('已成功匯入設定檔', 'upload');
+    } catch {
+      showToast('JSON 設定檔格式錯誤', 'stopSquare');
+    }
+    e.target.value = '';
+  });
+  $('btn-reset-all').addEventListener('click', () => {
+    config = { ...DEFAULT_CONFIG };
+    renderer.setLogoImage(null);
+    renderer.setBgImage(null);
+    syncControlsToUI();
+    showToast('已重設所有參數為預設值', 'rotateCcw');
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (currentSourceTab === 'file' && fileLoaded) {
+        audioEngine.toggleFilePlay();
+        updateSourceAndActionButtons();
+      } else if (currentSourceTab === 'demo') {
+        $('btn-demo-toggle').click();
+      }
+    } else if (e.key.toLowerCase() === 'h') {
+      toggleZen();
+    } else if (e.key.toLowerCase() === 'f') {
+      $('btn-fullscreen').click();
+    } else if (e.key.toLowerCase() === 'r') {
+      $('btn-randomize').click();
+    } else if (e.key.toLowerCase() === 's') {
+      takeSnapshot();
+    } else if (e.key.toLowerCase() === 'm') {
+      activateMic();
+    }
+  });
+}
+
+// ---- MAIN 60FPS ANIMATION LOOP ----
+let lastTelemetryUpdate = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+
+  const audio = audioEngine.analyze(config);
+  const trackTitle =
+    audioEngine.mode === 'file' && audioEngine.fileName ? audioEngine.fileName :
+    audioEngine.mode === 'mic' ? 'LIVE MICROPHONE' :
+    audioEngine.mode === 'demo' ? 'DEMO SYNTHESIZER' :
+    'WUSPER DYNAMIC';
+
+  const timeLabel =
+    audioEngine.mode === 'file' && audioEngine.audioEl
+      ? `${formatTime(audioEngine.audioEl.currentTime)} / ${formatTime(audioEngine.audioEl.duration)}`
+      : '';
+
+  // Render live preview canvas
+  renderer.render(ctx, viewW, viewH, audio, config, {
+    title: trackTitle,
+    timeLabel,
+    isExport: false
+  });
+
+  // If recording or exporting, render simultaneously to exact-resolution export canvas
+  if (recorder.isRecording) {
+    renderer.render(recorder.exportCtx, recorder.width, recorder.height, audio, config, {
+      title: trackTitle,
+      timeLabel,
+      isExport: true
+    });
+  }
+
+  // Throttled UI telemetry updates (~15fps for crisp DOM performance)
+  if (now - lastTelemetryUpdate > 65) {
+    lastTelemetryUpdate = now;
+
+    $('status-bpm').textContent = audio.bpm > 0 ? `${audio.bpm} BPM` : '-- BPM';
+    $('status-db').textContent = Number.isFinite(audio.rmsDb) ? `${audio.rmsDb.toFixed(1)} dB` : '-∞ dB';
+
+    // Mic level meter
+    if (audioEngine.mode === 'mic') {
+      const pct = Math.min(100, Math.round(audio.rms * 280));
+      $('mic-meter-fill').style.width = `${pct}%`;
+    }
+
+    // Mic recording timer
+    if (recorder.isRecording && recorder.recordingKind === 'mic') {
+      $('mic-rec-time-text').textContent = formatTime(recorder.getElapsedSeconds());
+    }
+
+    // Audio file timeline & export progress
+    if (fileLoaded && audioEngine.audioEl) {
+      const cur = audioEngine.audioEl.currentTime || 0;
+      const dur = audioEngine.audioEl.duration || 0;
+      if (!isSeeking) {
+        $('seek-slider').value = String(cur);
+        $('time-current').textContent = formatTime(cur);
+      }
+      if (recorder.isRecording && recorder.recordingKind === 'file-export' && dur > 0) {
+        const pct = Math.min(100, Math.round((cur / dur) * 100));
+        $('export-progress-fill').style.width = `${pct}%`;
+        $('export-banner-pct').textContent = `${pct}%`;
+        $('export-banner-time').textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
+        $('top-export-progress-label').textContent = `取消 ${pct}%`;
+      }
+    }
+  }
+}
+
+// ---- BOOT ----
+function init() {
+  buildDynamicControls();
+  syncControlsToUI();
+  bindEvents();
+  resizeCanvas();
+  $('codec-info-text').textContent = `輸出編碼：${recorder.mimeInfo.label}`;
+  updateSourceAndActionButtons();
+  requestAnimationFrame(loop);
+}
+
+init();

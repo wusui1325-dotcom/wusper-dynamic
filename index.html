@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-ui-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#09090B" />
+  <title>Wusper Dynamic — 即時音訊波紋律動工作室</title>
+  <meta name="description" content="支援即時麥克風與匯入音訊檔的多形態即時音訊波紋律動視覺化工具，支援影片錄製與匯出。" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Main Visualizer Stage -->
+    <main class="stage" id="stage">
+      <canvas id="visualizer-canvas"></canvas>
+
+      <!-- Drag & Drop Overlay -->
+      <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+        <div class="drop-card">
+          <span class="icon-slot icon-xl" data-icon="upload"></span>
+          <div class="drop-title">放開以匯入音訊檔案</div>
+          <div class="drop-sub">支援 MP3 · WAV · OGG · FLAC · M4A · WebM</div>
+        </div>
+      </div>
+
+      <!-- Empty / Welcome Prompt (when idle) -->
+      <div class="idle-overlay" id="idle-overlay">
+        <div class="idle-pill-group">
+          <div class="idle-badge">
+            <span class="icon-slot" data-icon="waveform"></span>
+            <span>WUSPER DYNAMIC</span>
+          </div>
+          <h1 class="idle-title">選擇音源開始即時律動</h1>
+          <p class="idle-sub">支援即時麥克風錄製、匯入音訊檔渲染匯出，或啟動內建節拍示範</p>
+          <div class="idle-actions">
+            <button class="pill-btn pill-primary" id="idle-mic-btn" type="button">
+              <span class="icon-slot" data-icon="mic"></span>
+              <span>啟用麥克風</span>
+            </button>
+            <button class="pill-btn" id="idle-file-btn" type="button">
+              <span class="icon-slot" data-icon="fileAudio"></span>
+              <span>匯入音訊檔</span>
+            </button>
+            <button class="pill-btn" id="idle-demo-btn" type="button">
+              <span class="icon-slot" data-icon="sparkles"></span>
+              <span>示範音源</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top Streamlined Monochrome Header Bar -->
+      <header class="topbar" id="topbar">
+        <div class="topbar-left">
+          <div class="brand-pill">
+            <span class="icon-slot" data-icon="waveform"></span>
+            <span class="brand-name">WUSPER</span>
+            <span class="brand-tag">DYNAMIC</span>
+          </div>
+
+          <!-- Source Mode Segmented Pill -->
+          <div class="segmented-pill" role="tablist" aria-label="音源模式">
+            <button class="seg-btn" id="src-mic-btn" type="button" data-source="mic" title="即時麥克風 (M)">
+              <span class="icon-slot" data-icon="mic"></span>
+              <span>麥克風</span>
+            </button>
+            <button class="seg-btn" id="src-file-btn" type="button" data-source="file" title="匯入音訊檔">
+              <span class="icon-slot" data-icon="fileAudio"></span>
+              <span>音訊檔</span>
+            </button>
+            <button class="seg-btn" id="src-demo-btn" type="button" data-source="demo" title="內建示範音源">
+              <span class="icon-slot" data-icon="sparkles"></span>
+              <span>示範</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Center Status Pill (Live REC / Export Progress / Audio Telemetry) -->
+        <div class="topbar-center">
+          <div class="status-pill" id="status-pill">
+            <span class="status-dot" id="status-dot"></span>
+            <span class="status-text" id="status-text">待命中</span>
+            <span class="status-sep"></span>
+            <span class="status-metric" id="status-bpm">-- BPM</span>
+            <span class="status-metric" id="status-db">-∞ dB</span>
+          </div>
+        </div>
+
+        <!-- Right Quick Actions (Record / Export / Utility) -->
+        <div class="topbar-right">
+          <!-- Export Video (Visible/Active when Audio File is loaded) -->
+          <button class="pill-btn pill-primary action-export-btn" id="top-export-video-btn" type="button" title="將匯入的音訊檔渲染並匯出為影片">
+            <span class="icon-slot" data-icon="film"></span>
+            <span>匯出影片</span>
+          </button>
+
+          <!-- Cancel Export (Visible while exporting) -->
+          <button class="pill-btn pill-danger hidden" id="top-cancel-export-btn" type="button" title="取消影片匯出">
+            <span class="icon-slot" data-icon="stopSquare"></span>
+            <span id="top-export-progress-label">取消 0%</span>
+          </button>
+
+          <!-- Start Recording (Microphone mode) -->
+          <button class="pill-btn pill-primary hidden" id="top-start-rec-btn" type="button" title="開始錄製麥克風與畫面">
+            <span class="icon-slot" data-icon="recordDot"></span>
+            <span>開始錄製</span>
+          </button>
+
+          <!-- Stop Recording & Export (Microphone mode while recording) -->
+          <button class="pill-btn pill-invert-pulse hidden" id="top-stop-rec-btn" type="button" title="結束麥克風錄製並匯出影片">
+            <span class="icon-slot" data-icon="stopExport"></span>
+            <span>結束錄製並匯出</span>
+          </button>
+
+          <div class="icon-btn-group">
+            <button class="icon-btn" id="btn-snapshot" type="button" title="高清截圖 PNG (S)">
+              <span class="icon-slot" data-icon="camera"></span>
+            </button>
+            <button class="icon-btn" id="btn-randomize" type="button" title="隨機靈感 (R)">
+              <span class="icon-slot" data-icon="shuffle"></span>
+            </button>
+            <button class="icon-btn" id="btn-ui-theme" type="button" title="切換黑白 UI 主題">
+              <span class="icon-slot" data-icon="contrast"></span>
+            </button>
+            <button class="icon-btn" id="btn-zen" type="button" title="純淨模式 / 隱藏介面 (H)">
+              <span class="icon-slot" data-icon="eyeOff"></span>
+            </button>
+            <button class="icon-btn" id="btn-fullscreen" type="button" title="全螢幕 (F)">
+              <span class="icon-slot" data-icon="maximize"></span>
+            </button>
+            <button class="icon-btn active" id="btn-toggle-drawer" type="button" title="展開 / 收合控制面板">
+              <span class="icon-slot" data-icon="sliders"></span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Floating Zen Exit Button (only visible in Zen mode) -->
+      <button class="zen-exit-btn hidden" id="btn-exit-zen" type="button" title="顯示介面 (H)">
+        <span class="icon-slot" data-icon="eye"></span>
+        <span>顯示介面</span>
+      </button>
+
+      <!-- Export / Render Progress Banner -->
+      <div class="export-banner hidden" id="export-banner">
+        <div class="export-banner-head">
+          <div class="export-banner-title">
+            <span class="icon-slot" data-icon="film"></span>
+            <span id="export-banner-label">正在渲染匯出影片…</span>
+          </div>
+          <span class="export-banner-pct" id="export-banner-pct">0%</span>
+        </div>
+        <div class="export-progress-track">
+          <div class="export-progress-fill" id="export-progress-fill"></div>
+        </div>
+        <div class="export-banner-meta">
+          <span id="export-banner-time">00:00 / 00:00</span>
+          <span id="export-banner-res">1920×1080 · 60 FPS</span>
+        </div>
+      </div>
+
+      <!-- Bottom Floating Transport Dock (Audio File / Mic Controls) -->
+      <div class="bottom-dock" id="bottom-dock">
+        <!-- File Transport Bar -->
+        <div class="dock-row" id="dock-file-controls">
+          <button class="icon-btn pill-sm" id="btn-play-pause" type="button" title="播放 / 暫停 (Space)">
+            <span class="icon-slot" data-icon="play"></span>
+          </button>
+          <button class="icon-btn pill-sm" id="btn-stop-audio" type="button" title="重頭播放">
+            <span class="icon-slot" data-icon="rotateCcw"></span>
+          </button>
+
+          <div class="track-info">
+            <div class="track-name" id="track-name">尚未匯入音訊檔</div>
+            <div class="seek-row">
+              <span class="time-code" id="time-current">00:00</span>
+              <input type="range" id="seek-slider" class="mono-slider seek-slider" min="0" max="100" step="0.1" value="0" aria-label="播放進度" />
+              <span class="time-code" id="time-duration">00:00</span>
+            </div>
+          </div>
+
+          <button class="icon-btn pill-sm" id="btn-loop" type="button" title="循環播放">
+            <span class="icon-slot" data-icon="repeat"></span>
+          </button>
+          <button class="pill-btn pill-xs" id="btn-speed" type="button" title="切換播放速度">
+            <span class="icon-slot" data-icon="gauge"></span>
+            <span id="speed-label">1.0x</span>
+          </button>
+          <div class="vol-wrap">
+            <button class="icon-btn pill-sm" id="btn-mute" type="button" title="靜音">
+              <span class="icon-slot" data-icon="volume2"></span>
+            </button>
+            <input type="range" id="volume-slider" class="mono-slider vol-slider" min="0" max="1" step="0.01" value="0.9" aria-label="音量" />
+          </div>
+          <button class="pill-btn pill-xs" id="btn-open-file" type="button" title="選擇其他音訊檔">
+            <span class="icon-slot" data-icon="folderOpen"></span>
+            <span>換檔</span>
+          </button>
+        </div>
+
+        <!-- Mic Quick Bar -->
+        <div class="dock-row hidden" id="dock-mic-controls">
+          <button class="pill-btn pill-xs pill-primary" id="btn-mic-toggle" type="button">
+            <span class="icon-slot" data-icon="mic"></span>
+            <span id="mic-toggle-label">停用麥克風</span>
+          </button>
+          <div class="mic-level-wrap">
+            <span class="icon-slot" data-icon="activity"></span>
+            <div class="mic-meter-track">
+              <div class="mic-meter-fill" id="mic-meter-fill"></div>
+            </div>
+          </div>
+          <div class="mic-rec-timer hidden" id="mic-rec-timer">
+            <span class="rec-dot"></span>
+            <span id="mic-rec-time-text">00:00</span>
+          </div>
+          <button class="pill-btn pill-xs" id="dock-start-rec-btn" type="button">
+            <span class="icon-slot" data-icon="recordDot"></span>
+            <span>開始錄製</span>
+          </button>
+          <button class="pill-btn pill-xs pill-invert-pulse hidden" id="dock-stop-rec-btn" type="button">
+            <span class="icon-slot" data-icon="stopExport"></span>
+            <span>結束錄製並匯出</span>
+          </button>
+        </div>
+
+        <!-- Demo Synth Quick Bar -->
+        <div class="dock-row hidden" id="dock-demo-controls">
+          <button class="pill-btn pill-xs pill-primary" id="btn-demo-toggle" type="button">
+            <span class="icon-slot" data-icon="pause"></span>
+            <span id="demo-toggle-label">暫停示範</span>
+          </button>
+          <div class="demo-style-group">
+            <button class="pill-btn pill-xs active" data-demo-pattern="electronic" type="button">
+              <span class="icon-slot" data-icon="zap"></span>
+              <span>電子節拍</span>
+            </button>
+            <button class="pill-btn pill-xs" data-demo-pattern="ambient" type="button">
+              <span class="icon-slot" data-icon="waves"></span>
+              <span>氛圍和弦</span>
+            </button>
+            <button class="pill-btn pill-xs" data-demo-pattern="dnb" type="button">
+              <span class="icon-slot" data-icon="flame"></span>
+              <span>高速碎拍</span>
+            </button>
+          </div>
+          <div class="vol-wrap">
+            <button class="icon-btn pill-sm" id="btn-demo-mute" type="button" title="靜音">
+              <span class="icon-slot" data-icon="volume2"></span>
+            </button>
+            <input type="range" id="demo-volume-slider" class="mono-slider vol-slider" min="0" max="1" step="0.01" value="0.6" aria-label="示範音量" />
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Streamlined Control Panel Drawer -->
+    <aside class="control-drawer" id="control-drawer" aria-label="控制面板">
+      <!-- Drawer Tabs -->
+      <nav class="drawer-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="shapes" type="button">
+          <span class="icon-slot" data-icon="shapes"></span>
+          <span>形態</span>
+        </button>
+        <button class="tab-btn" data-tab="audio" type="button">
+          <span class="icon-slot" data-icon="sliders"></span>
+          <span>律動</span>
+        </button>
+        <button class="tab-btn" data-tab="visual" type="button">
+          <span class="icon-slot" data-icon="palette"></span>
+          <span>視覺</span>
+        </button>
+        <button class="tab-btn" data-tab="export" type="button">
+          <span class="icon-slot" data-icon="film"></span>
+          <span>錄製</span>
+        </button>
+      </nav>
+
+      <!-- Drawer Body -->
+      <div class="drawer-body">
+        <!-- TAB 1: SHAPES & MORPHOLOGY -->
+        <section class="tab-panel active" id="tab-shapes">
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="shapes"></span>
+              <span>波紋與律動形態（12 種）</span>
+            </div>
+            <div class="shape-grid" id="shape-grid">
+              <!-- Populated by JS with icons -->
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="layers"></span>
+              <span>繪製風格</span>
+            </div>
+            <div class="chip-grid cols-4" id="render-style-group">
+              <button class="chip-btn active" data-value="both" type="button">
+                <span class="icon-slot" data-icon="layers"></span>
+                <span>混合</span>
+              </button>
+              <button class="chip-btn" data-value="fill" type="button">
+                <span class="icon-slot" data-icon="squareFill"></span>
+                <span>填滿</span>
+              </button>
+              <button class="chip-btn" data-value="stroke" type="button">
+                <span class="icon-slot" data-icon="squareOutline"></span>
+                <span>線框</span>
+              </button>
+              <button class="chip-btn" data-value="dots" type="button">
+                <span class="icon-slot" data-icon="gridDots"></span>
+                <span>點狀</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="flipHorizontal"></span>
+              <span>對稱與鏡像</span>
+            </div>
+            <div class="chip-grid cols-4" id="symmetry-group">
+              <button class="chip-btn active" data-value="none" type="button">
+                <span class="icon-slot" data-icon="minus"></span>
+                <span>關閉</span>
+              </button>
+              <button class="chip-btn" data-value="mirrorX" type="button">
+                <span class="icon-slot" data-icon="flipHorizontal"></span>
+                <span>左右</span>
+              </button>
+              <button class="chip-btn" data-value="mirrorY" type="button">
+                <span class="icon-slot" data-icon="flipVertical"></span>
+                <span>上下</span>
+              </button>
+              <button class="chip-btn" data-value="quad" type="button">
+                <span class="icon-slot" data-icon="crosshair"></span>
+                <span>四象限</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="bookmark"></span>
+              <span>一鍵風格預設</span>
+            </div>
+            <div class="preset-grid" id="preset-grid">
+              <!-- Populated by JS -->
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: AUDIO & MOTION CONTROLS -->
+        <section class="tab-panel" id="tab-audio">
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="activity"></span>
+              <span>音訊響應參數</span>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="zap"></span> 靈敏度 / 增益</span>
+                <span class="control-val" id="val-gain">1.35x</span>
+              </div>
+              <input type="range" id="ctrl-gain" class="mono-slider" min="0.2" max="4.0" step="0.05" value="1.35" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="waves"></span> 平滑阻尼</span>
+                <span class="control-val" id="val-smoothing">0.78</span>
+              </div>
+              <input type="range" id="ctrl-smoothing" class="mono-slider" min="0.05" max="0.96" step="0.01" value="0.78" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="cpu"></span> FFT 解析度</span>
+                <span class="control-val" id="val-fft">2048</span>
+              </div>
+              <div class="chip-grid cols-5" id="fft-group">
+                <button class="chip-btn" data-value="256" type="button"><span class="icon-slot icon-xs" data-icon="activity"></span>256</button>
+                <button class="chip-btn" data-value="512" type="button"><span class="icon-slot icon-xs" data-icon="activity"></span>512</button>
+                <button class="chip-btn" data-value="1024" type="button"><span class="icon-slot icon-xs" data-icon="activity"></span>1K</button>
+                <button class="chip-btn active" data-value="2048" type="button"><span class="icon-slot icon-xs" data-icon="activity"></span>2K</button>
+                <button class="chip-btn" data-value="4096" type="button"><span class="icon-slot icon-xs" data-icon="activity"></span>4K</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="sliders"></span>
+              <span>三頻段視覺權重</span>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="disc"></span> 低頻 Bass</span>
+                <span class="control-val" id="val-bass">1.20x</span>
+              </div>
+              <input type="range" id="ctrl-bass" class="mono-slider" min="0" max="2.5" step="0.05" value="1.20" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="radio"></span> 中頻 Mid</span>
+                <span class="control-val" id="val-mid">1.00x</span>
+              </div>
+              <input type="range" id="ctrl-mid" class="mono-slider" min="0" max="2.5" step="0.05" value="1.00" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="sparkles"></span> 高頻 Treble</span>
+                <span class="control-val" id="val-treble">1.10x</span>
+              </div>
+              <input type="range" id="ctrl-treble" class="mono-slider" min="0" max="2.5" step="0.05" value="1.10" />
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="compass"></span>
+              <span>幾何與動態物理</span>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="gridDots"></span> 元素密度</span>
+                <span class="control-val" id="val-density">96</span>
+              </div>
+              <input type="range" id="ctrl-density" class="mono-slider" min="16" max="220" step="2" value="96" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="maximize2"></span> 整體縮放</span>
+                <span class="control-val" id="val-scale">1.00x</span>
+              </div>
+              <input type="range" id="ctrl-scale" class="mono-slider" min="0.35" max="1.85" step="0.05" value="1.00" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="rotateCw"></span> 旋轉速度</span>
+                <span class="control-val" id="val-rotation">0.25</span>
+              </div>
+              <input type="range" id="ctrl-rotation" class="mono-slider" min="-2.5" max="2.5" step="0.05" value="0.25" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="penTool"></span> 線條粗細</span>
+                <span class="control-val" id="val-lineWidth">2.5 px</span>
+              </div>
+              <input type="range" id="ctrl-lineWidth" class="mono-slider" min="0.5" max="12" step="0.5" value="2.5" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="pulse"></span> 節拍脈衝縮放</span>
+                <span class="control-val" id="val-beatPulse">0.35</span>
+              </div>
+              <input type="range" id="ctrl-beatPulse" class="mono-slider" min="0" max="1.2" step="0.05" value="0.35" />
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="mic"></span>
+              <span>麥克風輸入設定</span>
+            </div>
+            <div class="control-item">
+              <label class="control-label" for="mic-device-select">
+                <span><span class="icon-slot icon-xs" data-icon="headphones"></span> 麥克風裝置</span>
+              </label>
+              <select id="mic-device-select" class="mono-select">
+                <option value="default">系統預設麥克風</option>
+              </select>
+            </div>
+            <div class="toggle-list">
+              <button class="toggle-row" id="toggle-echo" data-active="false" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="shield"></span> 回音消除</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+              <button class="toggle-row" id="toggle-noise" data-active="false" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="filter"></span> 環境降噪</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+              <button class="toggle-row" id="toggle-agc" data-active="false" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="sliders"></span> 自動增益 (AGC)</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: VISUALS, COLOR & ATMOSPHERE -->
+        <section class="tab-panel" id="tab-visual">
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="palette"></span>
+              <span>動態色彩方案</span>
+            </div>
+            <div class="palette-grid" id="palette-grid">
+              <!-- Populated by JS -->
+            </div>
+            <div class="color-pickers-row">
+              <label class="color-chip">
+                <span class="icon-slot icon-xs" data-icon="droplet"></span>
+                <span>主色</span>
+                <input type="color" id="ctrl-color1" value="#FFFFFF" />
+              </label>
+              <label class="color-chip">
+                <span class="icon-slot icon-xs" data-icon="droplet"></span>
+                <span>副色</span>
+                <input type="color" id="ctrl-color2" value="#71717A" />
+              </label>
+              <label class="color-chip">
+                <span class="icon-slot icon-xs" data-icon="squareFill"></span>
+                <span>底色</span>
+                <input type="color" id="ctrl-bgColor" value="#050507" />
+              </label>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="sun"></span>
+              <span>光效與軌跡氛圍</span>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="wind"></span> 殘影軌跡 (Trail)</span>
+                <span class="control-val" id="val-trail">0.22</span>
+              </div>
+              <input type="range" id="ctrl-trail" class="mono-slider" min="0" max="0.92" step="0.02" value="0.22" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="sun"></span> 發光輝度 (Glow)</span>
+                <span class="control-val" id="val-glow">14 px</span>
+              </div>
+              <input type="range" id="ctrl-glow" class="mono-slider" min="0" max="45" step="1" value="14" />
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="zap"></span> 節拍鏡頭微震</span>
+                <span class="control-val" id="val-shake">0.15</span>
+              </div>
+              <input type="range" id="ctrl-shake" class="mono-slider" min="0" max="1" step="0.05" value="0.15" />
+            </div>
+
+            <div class="toggle-list">
+              <button class="toggle-row" id="toggle-bg-grid" data-active="true" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="grid"></span> 建築參考格線</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+              <button class="toggle-row" id="toggle-peak-caps" data-active="true" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="barChart"></span> 峰值殘留頂帽</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+              <button class="toggle-row" id="toggle-hud" data-active="true" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="type"></span> 畫面角落 HUD 資訊</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="image"></span>
+              <span>自訂素材與標題（匯出時同步顯示）</span>
+            </div>
+
+            <div class="control-item">
+              <label class="control-label" for="ctrl-hud-title">
+                <span><span class="icon-slot icon-xs" data-icon="type"></span> 畫面標題文字</span>
+              </label>
+              <input type="text" id="ctrl-hud-title" class="mono-input" placeholder="留空則自動顯示檔名或 WUSPER DYNAMIC" maxlength="60" />
+            </div>
+
+            <div class="asset-btn-row">
+              <button class="pill-btn pill-xs" id="btn-upload-logo" type="button">
+                <span class="icon-slot" data-icon="disc"></span>
+                <span>匯入中心 Logo</span>
+              </button>
+              <button class="icon-btn pill-sm" id="btn-clear-logo" type="button" title="移除中心 Logo">
+                <span class="icon-slot" data-icon="trash"></span>
+              </button>
+            </div>
+
+            <div class="asset-btn-row">
+              <button class="pill-btn pill-xs" id="btn-upload-bg" type="button">
+                <span class="icon-slot" data-icon="image"></span>
+                <span>匯入背景圖片</span>
+              </button>
+              <button class="icon-btn pill-sm" id="btn-clear-bg" type="button" title="移除背景圖片">
+                <span class="icon-slot" data-icon="trash"></span>
+              </button>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="eye"></span> 背景圖透明度</span>
+                <span class="control-val" id="val-bgOpacity">0.35</span>
+              </div>
+              <input type="range" id="ctrl-bgOpacity" class="mono-slider" min="0.05" max="1" step="0.05" value="0.35" />
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: EXPORT, RECORDING & EXTRAS -->
+        <section class="tab-panel" id="tab-export">
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="film"></span>
+              <span>匯出影片（匯入音訊檔適用）</span>
+            </div>
+            <p class="helper-text">
+              自動從 00:00 播放並以指定解析度同步渲染完整音畫，結束後立即下載影片。
+            </p>
+            <div class="action-stack">
+              <button class="pill-btn pill-primary full-width" id="panel-export-video-btn" type="button">
+                <span class="icon-slot" data-icon="film"></span>
+                <span>匯出影片</span>
+              </button>
+              <button class="pill-btn pill-danger full-width hidden" id="panel-cancel-export-btn" type="button">
+                <span class="icon-slot" data-icon="stopSquare"></span>
+                <span>取消匯出</span>
+              </button>
+            </div>
+            <div class="toggle-list mt-8">
+              <button class="toggle-row" id="toggle-mute-export" data-active="false" type="button">
+                <span class="toggle-left"><span class="icon-slot icon-xs" data-icon="volumeX"></span> 匯出時靜音監聽（影片仍含完整音訊）</span>
+                <span class="toggle-pill"><span class="toggle-knob"></span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="mic"></span>
+              <span>麥克風錄製與匯出</span>
+            </div>
+            <p class="helper-text">
+              即時同步錄製麥克風音訊與律動畫面，點擊結束後自動封裝並下載影片。
+            </p>
+            <div class="action-stack">
+              <button class="pill-btn pill-primary full-width" id="panel-start-rec-btn" type="button">
+                <span class="icon-slot" data-icon="recordDot"></span>
+                <span>開始錄製</span>
+              </button>
+              <button class="pill-btn pill-invert-pulse full-width" id="panel-stop-rec-btn" type="button" disabled>
+                <span class="icon-slot" data-icon="stopExport"></span>
+                <span>結束錄製並匯出</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="settings"></span>
+              <span>影片輸出規格</span>
+            </div>
+
+            <div class="control-item">
+              <label class="control-label" for="export-res-select">
+                <span><span class="icon-slot icon-xs" data-icon="monitor"></span> 解析度與比例</span>
+              </label>
+              <select id="export-res-select" class="mono-select">
+                <option value="1920x1080" selected>1080p Full HD (1920×1080 · 16:9)</option>
+                <option value="1280x720">720p HD (1280×720 · 16:9)</option>
+                <option value="1080x1920">直式短影音 (1080×1920 · 9:16)</option>
+                <option value="1080x1080">正方形社群 (1080×1080 · 1:1)</option>
+                <option value="2560x1440">2K QHD (2560×1440 · 16:9)</option>
+                <option value="3840x2160">4K UHD (3840×2160 · 16:9)</option>
+              </select>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="gauge"></span> 幀率 (FPS)</span>
+              </div>
+              <div class="chip-grid cols-2" id="fps-group">
+                <button class="chip-btn" data-value="30" type="button">
+                  <span class="icon-slot icon-xs" data-icon="clock"></span> 30 FPS
+                </button>
+                <button class="chip-btn active" data-value="60" type="button">
+                  <span class="icon-slot icon-xs" data-icon="zap"></span> 60 FPS
+                </button>
+              </div>
+            </div>
+
+            <div class="control-item">
+              <div class="control-label">
+                <span><span class="icon-slot icon-xs" data-icon="cpu"></span> 畫質位元率</span>
+                <span class="control-val" id="val-bitrate">12 Mbps</span>
+              </div>
+              <input type="range" id="ctrl-bitrate" class="mono-slider" min="4" max="28" step="2" value="12" />
+            </div>
+
+            <div class="format-badge" id="codec-info">
+              <span class="icon-slot icon-xs" data-icon="checkCircle"></span>
+              <span id="codec-info-text">偵測最佳編碼器中…</span>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="icon-slot" data-icon="sliders"></span>
+              <span>設定檔與工具</span>
+            </div>
+            <div class="action-grid-2">
+              <button class="pill-btn pill-xs" id="btn-export-json" type="button">
+                <span class="icon-slot" data-icon="download"></span>
+                <span>匯出設定</span>
+              </button>
+              <button class="pill-btn pill-xs" id="btn-import-json" type="button">
+                <span class="icon-slot" data-icon="upload"></span>
+                <span>匯入設定</span>
+              </button>
+              <button class="pill-btn pill-xs" id="btn-panel-snapshot" type="button">
+                <span class="icon-slot" data-icon="camera"></span>
+                <span>高清截圖</span>
+              </button>
+              <button class="pill-btn pill-xs" id="btn-reset-all" type="button">
+                <span class="icon-slot" data-icon="rotateCcw"></span>
+                <span>重設全部</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="audio-file-input" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.webm" hidden />
+  <input type="file" id="logo-file-input" accept="image/*" hidden />
+  <input type="file" id="bg-file-input" accept="image/*" hidden />
+  <input type="file" id="json-file-input" accept="application/json,.json" hidden />
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
