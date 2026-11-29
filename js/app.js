@@ -1,8 +1,8 @@
-import { ICONS, hydrateIcons, setSlotIcon } from './icons.js';
-import { SHAPES, PALETTES, PRESETS, DEFAULT_CONFIG, randomVisualConfig } from './presets.js';
-import { AudioEngine } from './audio-engine.js';
-import { VisualizerRenderer } from './visualizers.js';
-import { VideoRecorder } from './recorder.js';
+import { ICONS, hydrateIcons, setSlotIcon } from './icons.js?v=20261129-3';
+import { SHAPES, PALETTES, PRESETS, DEFAULT_CONFIG, randomVisualConfig } from './presets.js?v=20261129-3';
+import { AudioEngine } from './audio-engine.js?v=20261129-3';
+import { VisualizerRenderer } from './visualizers.js?v=20261129-3';
+import { VideoRecorder } from './recorder.js?v=20261129-3';
 
 const $ = (id) => document.getElementById(id);
 

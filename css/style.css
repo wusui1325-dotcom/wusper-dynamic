@@ -764,7 +764,9 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 6px;
   padding: max(10px, env(safe-area-inset-top, 10px)) 12px 8px;
   border-bottom: 1px solid var(--ui-border);
   background: var(--ui-surface);
@@ -773,7 +775,8 @@ select {
 .drawer-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.04em;

@@ -7,7 +7,7 @@
   <title>Wusper Dynamic — 即時音訊波紋律動工作室</title>
   <meta name="description" content="支援即時麥克風與匯入音訊檔的多形態即時音訊波紋律動視覺化工具，支援影片錄製與匯出。" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-  <link rel="stylesheet" href="./css/style.css" />
+  <link rel="stylesheet" href="./css/style.css?v=20261129-3" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -263,7 +263,7 @@
     <div class="drawer-backdrop" id="drawer-backdrop" aria-hidden="true"></div>
 
     <!-- Right Streamlined Control Panel Drawer -->
-    <aside class="control-drawer" id="control-drawer" aria-label="控制面板">
+    <aside class="control-drawer collapsed" id="control-drawer" aria-label="控制面板">
       <!-- Drawer Header (Close button + Mobile Quick Tools) -->
       <div class="drawer-header">
         <div class="drawer-title">
@@ -284,7 +284,7 @@
             <span class="icon-slot" data-icon="eyeOff"></span>
           </button>
           <button class="icon-btn pill-sm" id="btn-close-drawer" type="button" title="關閉控制面板">
-            <span class="icon-slot" data-icon="x"></span>
+            <span class="icon-slot" data-icon="x"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span>
           </button>
         </div>
       </div>
@@ -777,6 +777,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=20261129-3"></script>
 </body>
 </html>
